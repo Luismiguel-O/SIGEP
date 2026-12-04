@@ -2,36 +2,33 @@ package main
 
 import (
 	"fmt"
+
 	"sigep/clientes"
 	"sigep/entregas"
 	"sigep/pagos"
 	"sigep/pedidos"
 	"sigep/plantas"
 	"sigep/produccion"
+	"sigep/stock"
 )
 
-// ==================================================
-// 1. INTERFAZ COMUN
-// ==================================================
+// =====================================================
+// 1. INTERFAZ Y POLIMORFISMO
+// =====================================================
 
-// Resumible define un comportamiento comun para las
+// Resumible define un comportamiento comun para
 // diferentes estructuras del sistema.
 //
-// Cualquier estructura que implemente Resumen()
-// satisface automaticamente esta interfaz.
+// Los clientes, pedidos, pagos y lotes de stock
+// implementan implicitamente esta interfaz.
 type Resumible interface {
 	Resumen() string
 }
 
-// ==================================================
-// 2. POLIMORFISMO
-// ==================================================
-
-// MostrarResumenes recibe un slice de interfaces.
+// MostrarResumenes demuestra el polimorfismo.
 //
-// Esto permite procesar objetos de diferentes tipos,
-// como clientes, pedidos y pagos, mediante una misma
-// funcion, sin conocer su estructura interna.
+// Recibe un slice de interfaces y permite mostrar
+// objetos de diferentes tipos mediante el mismo metodo.
 func MostrarResumenes(elementos []Resumible) {
 
 	if len(elementos) == 0 {
@@ -39,55 +36,60 @@ func MostrarResumenes(elementos []Resumible) {
 		return
 	}
 
-	// Cada objeto ejecuta su propia implementacion
-	// del metodo Resumen(). Esto es polimorfismo.
 	for _, elemento := range elementos {
 		fmt.Println(elemento.Resumen())
 	}
 }
 
-// ==================================================
-// 3. REPORTE GENERAL DEL SISTEMA
-// ==================================================
+// =====================================================
+// 2. REPORTE GENERAL
+// =====================================================
 
-// GenerarReporteGeneral recupera informacion de
-// diferentes modulos y utiliza la interfaz Resumible
-// para presentar los registros de manera uniforme.
+// GenerarReporteGeneral integra la informacion comercial,
+// financiera y de inventario de los diferentes paquetes.
 func GenerarReporteGeneral() {
 
-	fmt.Println("\n===== REPORTE GENERAL DE SIGEP =====")
-
-	// Recupera los registros almacenados en memoria.
 	listaClientes := clientes.ListarClientes()
 	listaPedidos := pedidos.ListarPedidos()
+	listaStock := stock.ListarStock()
 
-	// Slice que admite diferentes tipos de objetos
-	// siempre que implementen la interfaz Resumible.
+	// Slice polimorfico que almacena diferentes
+	// estructuras mediante una interfaz comun.
 	var registros []Resumible
 
-	// Contadores para el resumen general.
-	var totalPagos int
+	// Contadores comerciales.
+	var pedidosActivos int
 	var pedidosEntregados int
 	var pedidosParciales int
 	var pedidosCancelados int
-	var pedidosActivos int
-	var totalVentas int64
-	var totalAbonado int64
-	var totalPendiente int64
+	var pedidosCanceladosParcialmente int
+	var totalPagos int
 
-	// Agrega los clientes al slice de interfaces.
+	// Contadores de inventario.
+	var plantasDisponibles int
+	var plantasGerminacion int
+	var plantasCrecimiento int
+
+	// Los importes se almacenan en milesimas de dolar
+	// para evitar errores de precision monetaria.
+	var totalOriginal int64
+	var totalExigible int64
+	var totalAbonado int64
+	var totalDevuelto int64
+	var totalPendiente int64
+	var devolucionesPendientes int64
+
+	// Incorporamos los clientes al reporte polimorfico.
 	for _, cliente := range listaClientes {
 		registros = append(registros, cliente)
 	}
 
-	// Recorre todos los pedidos registrados.
+	// Procesamos todos los pedidos, incluyendo
+	// aquellos que fueron cancelados.
 	for _, pedido := range listaPedidos {
 
-		// Agrega un objeto de tipo Pedido al mismo
-		// slice donde se almacenaron los clientes.
 		registros = append(registros, pedido)
 
-		// Clasifica los pedidos segun su estado.
 		switch pedido.Estado() {
 
 		case "Entregado":
@@ -97,138 +99,191 @@ func GenerarReporteGeneral() {
 			pedidosParciales++
 
 		case "Cancelado":
-			pedidosCancelados++
+			if pedido.CantidadCancelada() < pedido.Cantidad() {
+				pedidosCanceladosParcialmente++
+			} else {
+				pedidosCancelados++
+			}
 
 		default:
 			pedidosActivos++
 		}
 
-		// Los pedidos cancelados no se incluyen
-		// en los importes comerciales vigentes.
-		if pedido.Estado() != "Cancelado" {
+		// Conservamos el importe original y calculamos
+		// el importe exigible despues de cancelaciones.
+		totalOriginal += pedido.TotalMilesimas()
+		totalExigible += pedido.ImporteExigible()
 
-			totalVentas += pedido.TotalMilesimas()
+		totalAbonado += pagos.TotalAbonado(pedido.Numero())
+		totalDevuelto += pagos.TotalDevuelto(pedido.Numero())
 
-			totalAbonado += pagos.TotalAbonado(
-				pedido.Numero(),
-			)
+		saldo, err := pagos.SaldoPendiente(pedido.Numero())
 
-			// Recupera el saldo y controla errores.
-			saldo, err := pagos.SaldoPendiente(
-				pedido.Numero(),
-			)
-
-			if err != nil {
-				fmt.Println("Error:", err)
-				return
-			}
-
-			totalPendiente += saldo
+		if err != nil {
+			fmt.Println("Error al consultar saldo:", err)
+			return
 		}
 
-		// Recupera el historial de pagos del pedido.
-		listaPagos, err := pagos.ListarPagos(
+		totalPendiente += saldo
+
+		devolucion, err := pagos.DevolucionPendiente(
 			pedido.Numero(),
 		)
 
 		if err != nil {
-			fmt.Println("Error:", err)
+			fmt.Println("Error al consultar devolucion:", err)
 			return
 		}
 
-		// Agrega objetos de tipo Pago al mismo slice
-		// que contiene clientes y pedidos.
+		devolucionesPendientes += devolucion
+
+		// Recuperamos el historial de pagos del pedido.
+		listaPagos, err := pagos.ListarPagos(pedido.Numero())
+
+		if err != nil {
+			fmt.Println("Error al consultar pagos:", err)
+			return
+		}
+
 		for _, pago := range listaPagos {
 
 			registros = append(registros, pago)
-
 			totalPagos++
 		}
 	}
 
-	// ==============================================
-	// RESUMEN ESTADISTICO
-	// ==============================================
+	// Procesamos los lotes del inventario.
+	for _, lote := range listaStock {
 
-	fmt.Println("\n===== RESUMEN ESTADISTICO =====")
+		registros = append(registros, lote)
+
+		switch lote.Estado() {
+
+		case "Disponible":
+			plantasDisponibles += lote.Cantidad()
+
+		case "En germinacion":
+			plantasGerminacion += lote.Cantidad()
+
+		case "En crecimiento":
+			plantasCrecimiento += lote.Cantidad()
+		}
+	}
+
+	// El ingreso neto descuenta las devoluciones
+	// que efectivamente fueron realizadas.
+	totalNeto := totalAbonado - totalDevuelto
+
+	fmt.Println("\n========================================")
+	fmt.Println("       REPORTE GENERAL DE SIGEP")
+	fmt.Println("========================================")
+
+	fmt.Println("\n----- RESUMEN COMERCIAL -----")
 
 	fmt.Println("Clientes registrados:", len(listaClientes))
 	fmt.Println("Pedidos registrados:", len(listaPedidos))
 	fmt.Println("Pedidos activos:", pedidosActivos)
-	fmt.Println("Pedidos parcialmente entregados:", pedidosParciales)
 	fmt.Println("Pedidos entregados:", pedidosEntregados)
-	fmt.Println("Pedidos cancelados:", pedidosCancelados)
-	fmt.Println("Pagos registrados:", totalPagos)
+	fmt.Println("Pedidos parcialmente entregados:", pedidosParciales)
+	fmt.Println("Pedidos cancelados totalmente:", pedidosCancelados)
+	fmt.Println("Pedidos con saldo cancelado:", pedidosCanceladosParcialmente)
+	fmt.Println("Entregas realizadas:", len(entregas.ListarEntregas()))
+	fmt.Println("Abonos registrados:", totalPagos)
 
-	// ==============================================
-	// RESUMEN FINANCIERO
-	// ==============================================
+	fmt.Println("\n----- RESUMEN FINANCIERO -----")
 
-	fmt.Println("\n===== RESUMEN FINANCIERO =====")
-
-	// Los calculos se realizan con numeros enteros
-	// y se convierten a dolares para su presentacion.
 	fmt.Printf(
-		"Valor total de pedidos vigentes: $%.3f\n",
-		float64(totalVentas)/1000,
+		"Importe original de pedidos: $%.3f\n",
+		float64(totalOriginal)/1000,
 	)
 
 	fmt.Printf(
-		"Total abonado en pedidos vigentes: $%.3f\n",
+		"Importe cancelado: $%.3f\n",
+		float64(totalOriginal-totalExigible)/1000,
+	)
+
+	fmt.Printf(
+		"Importe exigible: $%.3f\n",
+		float64(totalExigible)/1000,
+	)
+
+	fmt.Printf(
+		"Total abonado: $%.3f\n",
 		float64(totalAbonado)/1000,
 	)
 
 	fmt.Printf(
-		"Total pendiente de cobro: $%.3f\n",
+		"Devoluciones realizadas: $%.3f\n",
+		float64(totalDevuelto)/1000,
+	)
+
+	fmt.Printf(
+		"Ingreso neto recibido: $%.3f\n",
+		float64(totalNeto)/1000,
+	)
+
+	fmt.Printf(
+		"Saldo pendiente de cobro: $%.3f\n",
 		float64(totalPendiente)/1000,
 	)
 
-	// ==============================================
-	// DEMOSTRACION DE POLIMORFISMO
-	// ==============================================
+	fmt.Printf(
+		"Devoluciones pendientes: $%.3f\n",
+		float64(devolucionesPendientes)/1000,
+	)
 
-	fmt.Println("\n===== REGISTROS DEL SISTEMA =====")
+	fmt.Println("\n----- RESUMEN DE INVENTARIO -----")
 
-	// Una sola funcion procesa objetos de tres
-	// estructuras diferentes mediante la interfaz.
+	fmt.Println("Lotes registrados:", len(listaStock))
+	fmt.Println("Plantas disponibles:", plantasDisponibles)
+	fmt.Println("Plantas estimadas en germinacion:", plantasGerminacion)
+	fmt.Println("Plantas estimadas en crecimiento:", plantasCrecimiento)
+
+	fmt.Println("\n----- DETALLE DE REGISTROS -----")
+
+	// Aplicacion practica del polimorfismo:
+	// una sola funcion procesa diferentes estructuras.
 	MostrarResumenes(registros)
 
-	fmt.Println("\n===== FIN DEL REPORTE =====")
+	fmt.Println("========================================")
 }
 
-// ==================================================
-// 4. MENU PRINCIPAL
-// ==================================================
+// =====================================================
+// 3. MENU PRINCIPAL
+// =====================================================
 
-// main es el punto de entrada del programa.
+// main constituye el punto de entrada del programa.
+//
+// Cada opcion invoca las funcionalidades de un paquete
+// independiente, manteniendo una arquitectura modular.
 func main() {
 
-	// Mantiene el sistema activo hasta seleccionar 0.
 	for {
 
-		fmt.Println("\n===== SISTEMA SIGEP =====")
+		fmt.Println("\n========================================")
+		fmt.Println("                 SIGEP")
+		fmt.Println(" SISTEMA DE GESTION DE PEDIDOS DE PLANTAS")
+		fmt.Println("========================================")
 		fmt.Println("1. Gestion de clientes")
-		fmt.Println("2. Gestion de plantas")
+		fmt.Println("2. Catalogo de plantas")
 		fmt.Println("3. Gestion de pedidos")
 		fmt.Println("4. Gestion de produccion")
 		fmt.Println("5. Gestion de pagos")
 		fmt.Println("6. Gestion de entregas")
-		fmt.Println("7. Reporte general del sistema")
-		fmt.Println("0. Salir")
+		fmt.Println("7. Reporte general")
+		fmt.Println("8. Gestion de stock")
+		fmt.Println("0. Salir del sistema")
+		fmt.Println("========================================")
+		fmt.Print("Seleccione una opcion: ")
 
 		var opcion int
 
-		fmt.Print("Seleccione una opcion: ")
-
-		// Lee y valida la entrada del usuario.
-		_, err := fmt.Scan(&opcion)
-
-		if err != nil {
-			fmt.Println("Error al leer la opcion.")
+		// Validamos que la opcion ingresada sea numerica.
+		if _, err := fmt.Scan(&opcion); err != nil {
+			fmt.Println("Error: opcion no valida.")
 			return
 		}
 
-		// Ejecuta el modulo seleccionado.
 		switch opcion {
 
 		case 1:
@@ -250,16 +305,21 @@ func main() {
 			entregas.GestionarEntregas()
 
 		case 7:
-			// Ejecuta el reporte que demuestra
-			// interfaces y polimorfismo.
 			GenerarReporteGeneral()
 
+		case 8:
+			stock.GestionarStock()
+
 		case 0:
-			fmt.Println("Gracias por utilizar SIGEP.")
+
+			fmt.Println("\nGracias por utilizar SIGEP.")
+			fmt.Println("Sistema finalizado correctamente.")
+
 			return
 
 		default:
-			fmt.Println("Opcion no valida.")
+
+			fmt.Println("Opcion no valida. Intente nuevamente.")
 		}
 	}
 }

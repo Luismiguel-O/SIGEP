@@ -8,6 +8,7 @@ import (
 	"sigep/pagos"
 	"sigep/pedidos"
 	"sigep/produccion"
+	"sigep/stock"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,16 @@ func disponibilidad(numero int) (*pedidos.Pedido, int, int, error) {
 	}
 	if p.Estado() != "Listo para entrega" && p.Estado() != "Entregado parcialmente" {
 		return nil, 0, 0, errors.New("el pedido no admite nuevas entregas")
+	}
+	// Los pedidos de stock no requieren una nueva siembra.
+	if p.Modalidad() == "Stock" {
+		entregadas, _ := TotalesEntregados(numero)
+		pendientes := p.Cantidad() - entregadas
+		if pendientes <= 0 || stock.CantidadReservada(p.NumeroLote(), p.CodigoPedido()) != pendientes {
+			return nil, 0, 0, errors.New("reserva de stock inconsistente")
+		}
+		// La reserva contiene solo las plantas contratadas.
+		return p, pendientes, 0, nil
 	}
 	plan, err := produccion.ConsultarProduccion(numero)
 	if err != nil {
@@ -190,6 +201,25 @@ func RegistrarEntrega(numero, cantidad, cortesia int, receptor, observaciones st
 	// Solo registra la entrega si la transicion del pedido es valida.
 	if err := p.SetEstado(estado); err != nil {
 		return nil, err
+	}
+	// La reserva ya desconto las plantas del inventario.
+	if p.Modalidad() == "Stock" {
+		if err := stock.ConfirmarEntrega(p.NumeroLote(), cantidad, p.CodigoPedido()); err != nil {
+			return nil, err
+		}
+	} else if e.pendientes == 0 {
+		// Al cerrar el pedido, los excedentes no entregados pasan a stock.
+		plan, err := produccion.ConsultarProduccion(numero)
+		if err != nil {
+			return nil, err
+		}
+		_, gratis := TotalesEntregados(numero)
+		sobrantes := plan.PlantasReales() - p.Cantidad() - gratis - cortesia
+		if sobrantes > 0 {
+			if _, err := stock.RegistrarIngreso(p.CodigoProducto(), p.Variedad(), p.Tipo(), p.Portainjerto(), sobrantes, "Disponible", p.CodigoPedido()+" - Excedente"); err != nil {
+				return nil, err
+			}
+		}
 	}
 	ultimoNumero++
 	e.numero = ultimoNumero
@@ -340,4 +370,43 @@ func GestionarEntregas() {
 			fmt.Println("Opcion no valida.")
 		}
 	}
+}
+
+// init conecta la cancelacion con los modulos dependientes sin ciclos de importacion.
+func init() { pedidos.ConfigurarCancelacion(cancelarInventario) }
+
+// cancelarInventario conserva las entregas realizadas y libera solo las pendientes.
+func cancelarInventario(p *pedidos.Pedido) (int, error) {
+	entregadas, gratis := TotalesEntregados(p.Numero())
+	if entregadas < 0 || entregadas >= p.Cantidad() {
+		return 0, errors.New("cantidad entregada incompatible con cancelacion")
+	}
+	if p.Modalidad() == "Stock" {
+		pendientes := p.Cantidad() - entregadas
+		if stock.CantidadReservada(p.NumeroLote(), p.CodigoPedido()) != pendientes {
+			return 0, errors.New("reserva inconsistente")
+		}
+		if err := stock.LiberarReserva(p.NumeroLote(), pendientes, p.CodigoPedido()); err != nil {
+			return 0, err
+		}
+	} else if p.Estado() == "Listo para entrega" || p.Estado() == "Entregado parcialmente" {
+		plan, err := produccion.ConsultarProduccion(p.Numero())
+		if err != nil {
+			return 0, err
+		}
+		if plan.Estado() != "Finalizada" {
+			return 0, errors.New("produccion no finalizada")
+		}
+		sobrantes := plan.PlantasReales() - entregadas - gratis
+		if sobrantes < 0 {
+			return 0, errors.New("inventario inconsistente")
+		}
+		if sobrantes > 0 {
+			if _, err := stock.RegistrarIngreso(p.CodigoProducto(), p.Variedad(), p.Tipo(), p.Portainjerto(), sobrantes, "Disponible", p.CodigoPedido()+" - Cancelacion"); err != nil {
+				return 0, err
+			}
+		}
+	}
+	// Si sigue en germinacion, produccion registrara el resultado real al finalizar.
+	return entregadas, nil
 }

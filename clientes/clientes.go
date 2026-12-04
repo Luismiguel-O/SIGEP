@@ -31,6 +31,16 @@ type Cliente struct {
 // El puntero permite modificar el cliente almacenado.
 var registroClientes = make(map[string]*Cliente)
 
+// validadorEliminacion consulta los pedidos sin importar ese paquete,
+// evitando una dependencia circular entre clientes y pedidos.
+var validadorEliminacion func(string) bool
+
+// ConfigurarValidadorEliminacion recibe una funcion que indica si
+// el cliente tiene pedidos asociados, incluso pedidos cerrados.
+func ConfigurarValidadorEliminacion(tienePedidos func(string) bool) {
+	validadorEliminacion = tienePedidos
+}
+
 // ==================================================
 // 3. CONSTRUCTOR
 // ==================================================
@@ -247,6 +257,14 @@ func EliminarCliente(cedula string) error {
 
 	if err != nil {
 		return err
+	}
+
+	// Protege el historial comercial antes de eliminar el cliente.
+	if validadorEliminacion == nil {
+		return errors.New("no se ha configurado la validacion de pedidos")
+	}
+	if validadorEliminacion(cliente.Cedula()) {
+		return errors.New("no se puede eliminar un cliente con pedidos asociados")
 	}
 
 	// Elimina el registro utilizando su clave.

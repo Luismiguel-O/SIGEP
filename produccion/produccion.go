@@ -13,6 +13,7 @@ import (
 
 	// Permite recuperar los pedidos registrados.
 	"sigep/pedidos"
+	"sigep/stock"
 )
 
 // ==================================================
@@ -289,6 +290,11 @@ func NewProduccion(
 
 	if err != nil {
 		return nil, err
+	}
+
+	// Los pedidos desde inventario no requieren una nueva siembra.
+	if pedido.Modalidad() == "Stock" {
+		return nil, errors.New("el pedido utiliza plantas de stock")
 	}
 
 	// Solo permite iniciar pedidos pendientes.
@@ -660,7 +666,7 @@ func RegistrarResultado(
 	}
 
 	// Comprueba que el pedido continue en produccion.
-	if pedido.Estado() != "En produccion" {
+	if pedido.Estado() != "En produccion" && pedido.Estado() != "Cancelado" {
 		return errors.New("el pedido no se encuentra en produccion")
 	}
 
@@ -673,6 +679,22 @@ func RegistrarResultado(
 
 	if err := copia.SetObservaciones(observaciones); err != nil {
 		return err
+	}
+
+	// Si el pedido fue cancelado, el resultado real se destina al stock.
+	// No se exige alcanzar la cantidad contratada porque ya no existe
+	// compromiso de entrega. La finalizacion evita ingresos duplicados.
+	if pedido.Estado() == "Cancelado" {
+		if cantidadReal > 0 {
+			_, err := stock.RegistrarIngreso(pedido.CodigoProducto(), pedido.Variedad(), pedido.Tipo(), pedido.Portainjerto(), cantidadReal, "Disponible", pedido.CodigoPedido()+" - Produccion cancelada")
+			if err != nil {
+				return err
+			}
+		}
+		copia.estado = "Finalizada"
+		copia.fechaFinalizacion = time.Now()
+		*produccion = copia
+		return nil
 	}
 
 	// Si la produccion es suficiente, cambia el estado.
@@ -765,7 +787,7 @@ func GestionarProduccion() {
 
 			for _, pedido := range pedidos.ListarPedidos() {
 
-				if pedido.Estado() == "Pendiente" {
+				if pedido.Estado() == "Pendiente" && pedido.Modalidad() != "Stock" {
 
 					fmt.Println(pedido.Resumen())
 					encontrados = true
@@ -794,6 +816,10 @@ func GestionarProduccion() {
 				continue
 			}
 
+			if pedido.Modalidad() == "Stock" {
+				fmt.Println("Error: el pedido utiliza plantas de stock.")
+				continue
+			}
 			if pedido.Estado() != "Pendiente" {
 				fmt.Println("Error: el pedido no esta pendiente.")
 				continue
@@ -971,6 +997,13 @@ func GestionarProduccion() {
 				"Observaciones de produccion: ",
 			)
 
+			// Confirmar antes de modificar la produccion o el inventario.
+			fmt.Println("Plantas reales a registrar:", cantidadReal)
+			if !strings.EqualFold(leer("Confirma el resultado real? (S/N): "), "S") {
+				fmt.Println("Registro de resultado cancelado.")
+				continue
+			}
+
 			err = RegistrarResultado(
 				numero,
 				cantidadReal,
@@ -987,7 +1020,12 @@ func GestionarProduccion() {
 			if produccion.Estado() == "Finalizada" {
 
 				fmt.Println("Produccion finalizada.")
-				fmt.Println("Estado del pedido: Listo para entrega")
+				pedidoActual, err := pedidos.ConsultarPedido(numero)
+				if err == nil && pedidoActual.Estado() == "Cancelado" {
+					fmt.Println("Produccion destinada al stock comercial.")
+				} else {
+					fmt.Println("Estado del pedido: Listo para entrega")
+				}
 
 				fmt.Println(
 					"Excedente real:",

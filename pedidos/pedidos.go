@@ -14,6 +14,7 @@ import (
 	// Importa los modulos desarrollados anteriormente.
 	"sigep/clientes"
 	"sigep/plantas"
+	"sigep/stock"
 )
 
 // ==================================================
@@ -23,21 +24,25 @@ import (
 // Pedido representa una solicitud de plantas realizada
 // por un cliente de la pilonera.
 type Pedido struct {
-	numero        int
-	cedula        string
-	cliente       string
-	codigo        string
-	especie       string
-	variedad      string
-	tipo          string
-	portainjerto  string
-	cantidad      int
-	precio        int64
-	total         int64
-	fechaRegistro time.Time
-	fechaEntrega  time.Time
-	estado        string
-	observaciones string
+	numero            int
+	modalidad         string
+	numeroLote        int
+	cantidadCancelada int
+	importeCancelado  int64
+	cedula            string
+	cliente           string
+	codigo            string
+	especie           string
+	variedad          string
+	tipo              string
+	portainjerto      string
+	cantidad          int
+	precio            int64
+	total             int64
+	fechaRegistro     time.Time
+	fechaEntrega      time.Time
+	estado            string
+	observaciones     string
 }
 
 // ==================================================
@@ -103,6 +108,7 @@ func NewPedido(
 
 	// Crea el pedido con los datos recuperados.
 	pedido := &Pedido{
+		modalidad:     "Produccion",
 		cedula:        cliente.Cedula(),
 		cliente:       cliente.Nombre(),
 		codigo:        producto.Codigo(),
@@ -292,7 +298,8 @@ func (p *Pedido) SetEstado(estado string) error {
 	switch p.estado {
 
 	case "Pendiente":
-		if estado != "En produccion" && estado != "Cancelado" {
+
+		if estado != "En produccion" {
 			return errors.New("cambio de estado no permitido")
 		}
 
@@ -337,8 +344,17 @@ func (p Pedido) Resumen() string {
 		p.tipo,
 		p.cantidad,
 		p.Total(),
-		p.estado,
+		p.EstadoVisible(),
 	)
+}
+
+// EstadoVisible distingue el cierre total del cierre del saldo sin cambiar
+// el estado interno utilizado por los otros paquetes.
+func (p Pedido) EstadoVisible() string {
+	if p.estado == "Cancelado" && p.cantidadCancelada < p.cantidad {
+		return "Cancelado parcialmente (saldo cancelado)"
+	}
+	return p.estado
 }
 
 // MostrarDetalle presenta toda la informacion del pedido.
@@ -359,12 +375,21 @@ func (p Pedido) MostrarDetalle() {
 		fmt.Println("Portainjerto:", p.portainjerto)
 	}
 
+	fmt.Println("Modalidad:", p.modalidad)
+	if p.numeroLote != 0 {
+		fmt.Printf("Lote: STK-%04d\n", p.numeroLote)
+	}
 	fmt.Println("Cantidad solicitada:", p.cantidad)
 	fmt.Printf("Precio unitario: $%.3f\n", p.PrecioUnitario())
-	fmt.Printf("Valor total: $%.3f\n", p.Total())
+	fmt.Printf("Importe original: $%.3f\n", p.Total())
 	fmt.Println("Fecha de registro:", p.FechaRegistro())
 	fmt.Println("Fecha de entrega:", p.FechaEntrega())
-	fmt.Println("Estado:", p.estado)
+	fmt.Println("Estado:", p.EstadoVisible())
+	if p.estado == "Cancelado" {
+		fmt.Println("Cantidad cancelada:", p.cantidadCancelada)
+		fmt.Printf("Importe cancelado: $%.3f\n", float64(p.importeCancelado)/1000)
+		fmt.Printf("Importe exigible: $%.3f\n", float64(p.ImporteExigible())/1000)
+	}
 
 	if p.observaciones != "" {
 		fmt.Println("Observaciones:", p.observaciones)
@@ -407,6 +432,39 @@ func RegistrarPedido(
 	// Almacena el pedido utilizando su numero como clave.
 	registroPedidos[pedido.numero] = pedido
 
+	return pedido, nil
+}
+
+// Modalidad distingue pedidos de produccion y de inventario.
+func (p Pedido) Modalidad() string { return p.modalidad }
+
+// NumeroLote identifica el lote elegido; cero indica produccion.
+func (p Pedido) NumeroLote() int { return p.numeroLote }
+
+// RegistrarPedidoStock valida el pedido antes de reservar plantas.
+// Solo consume el numero consecutivo si la reserva es exitosa.
+func RegistrarPedidoStock(cedula, codigo string, cantidad int, precio int64, fechaEntrega, observaciones string, numeroLote int) (*Pedido, error) {
+	pedido, err := NewPedido(cedula, codigo, cantidad, precio, fechaEntrega, observaciones)
+	if err != nil {
+		return nil, err
+	}
+	lote, err := stock.ConsultarLote(numeroLote)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(lote.Codigo(), pedido.codigo) {
+		return nil, errors.New("el lote no corresponde al producto solicitado")
+	}
+	pedido.numero = ultimoNumero + 1
+	if err := stock.ReservarStock(numeroLote, cantidad, pedido.CodigoPedido()); err != nil {
+		return nil, err
+	}
+	pedido.modalidad = "Stock"
+	pedido.numeroLote = numeroLote
+	// El lote reservado ya esta listo para entregar.
+	pedido.estado = "Listo para entrega"
+	ultimoNumero++
+	registroPedidos[pedido.numero] = pedido
 	return pedido, nil
 }
 
@@ -485,16 +543,38 @@ func ActualizarPedido(
 	return nil
 }
 
-// CancelarPedido cambia el estado sin eliminar el registro.
+// El coordinador se registra desde entregas para evitar importaciones circulares.
+var coordinadorCancelacion func(*Pedido) (int, error)
+
+// ConfigurarCancelacion conecta las operaciones de inventario y entregas.
+func ConfigurarCancelacion(f func(*Pedido) (int, error)) { coordinadorCancelacion = f }
+
+// ImporteExigible conserva el valor original y descuenta lo cancelado.
+func (p Pedido) ImporteExigible() int64 { return p.total - p.importeCancelado }
+
+// CantidadCancelada devuelve las plantas contratadas que no se entregaran.
+func (p Pedido) CantidadCancelada() int { return p.cantidadCancelada }
+
+// CancelarPedido cierra las entregas pendientes sin borrar el historial.
 func CancelarPedido(numero int) error {
-
-	pedido, err := ConsultarPedido(numero)
-
+	p, err := ConsultarPedido(numero)
 	if err != nil {
 		return err
 	}
-
-	return pedido.SetEstado("Cancelado")
+	if p.estado == "Cancelado" || p.estado == "Entregado" {
+		return errors.New("el pedido ya esta cerrado")
+	}
+	if coordinadorCancelacion == nil {
+		return errors.New("coordinador de cancelacion no configurado")
+	}
+	entregadas, err := coordinadorCancelacion(p)
+	if err != nil {
+		return err
+	}
+	p.cantidadCancelada = p.cantidad - entregadas
+	p.importeCancelado = int64(p.cantidadCancelada) * p.precio
+	p.estado = "Cancelado"
+	return nil
 }
 
 // ==================================================
@@ -651,6 +731,30 @@ func GestionarPedidos() {
 			fmt.Println("Producto encontrado:")
 			plantas.MostrarProducto(producto)
 
+			// El usuario elige la modalidad y, si corresponde, el lote exacto.
+			modalidad := leer("Modalidad (1. Produccion / 2. Stock): ")
+			numeroLote := 0
+			if modalidad == "2" {
+				stock.MostrarPorProducto(producto.Codigo())
+				if stock.CantidadDisponible(producto.Codigo()) == 0 {
+					continue
+				}
+				texto := strings.TrimPrefix(strings.ToUpper(leer("Seleccione el lote (STK-0001 o 1): ")), "STK-")
+				numeroLote, err = strconv.Atoi(texto)
+				if err != nil || numeroLote <= 0 {
+					fmt.Println("Lote no valido.")
+					continue
+				}
+				lote, err := stock.ConsultarLote(numeroLote)
+				if err != nil || !strings.EqualFold(lote.Codigo(), producto.Codigo()) || lote.Estado() != "Disponible" {
+					fmt.Println("Lote no disponible para este producto.")
+					continue
+				}
+			} else if modalidad != "1" {
+				fmt.Println("Modalidad no valida.")
+				continue
+			}
+
 			// Solicita la cantidad de plantas.
 			cantidad, err := strconv.Atoi(
 				leer("Ingrese la cantidad solicitada: "),
@@ -661,6 +765,13 @@ func GestionarPedidos() {
 				continue
 			}
 
+			if numeroLote != 0 {
+				lote, _ := stock.ConsultarLote(numeroLote)
+				if cantidad > lote.Cantidad() {
+					fmt.Println("Stock insuficiente en el lote elegido.")
+					continue
+				}
+			}
 			// Recupera automaticamente el precio del catalogo.
 			precio := producto.PrecioMilesimas()
 
@@ -727,6 +838,9 @@ func GestionarPedidos() {
 			}
 
 			fmt.Println("Cantidad:", vistaPrevia.Cantidad())
+			if numeroLote != 0 {
+				fmt.Printf("Lote seleccionado: STK-%04d\n", numeroLote)
+			}
 
 			fmt.Printf(
 				"Precio unitario: $%.3f\n",
@@ -750,14 +864,12 @@ func GestionarPedidos() {
 			}
 
 			// Registra y genera automaticamente el numero.
-			pedido, err := RegistrarPedido(
-				cedula,
-				codigo,
-				cantidad,
-				precio,
-				fecha,
-				observaciones,
-			)
+			var pedido *Pedido
+			if numeroLote != 0 {
+				pedido, err = RegistrarPedidoStock(cedula, codigo, cantidad, precio, fecha, observaciones, numeroLote)
+			} else {
+				pedido, err = RegistrarPedido(cedula, codigo, cantidad, precio, fecha, observaciones)
+			}
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -892,4 +1004,12 @@ func GestionarPedidos() {
 			fmt.Println("Opcion no valida.")
 		}
 	}
+}
+
+// init conecta la validacion de clientes al cargar el paquete pedidos.
+// La funcion consulta todos los pedidos, sin excluir los cancelados.
+func init() {
+	clientes.ConfigurarValidadorEliminacion(func(cedula string) bool {
+		return len(ListarPedidosCliente(cedula)) > 0
+	})
 }

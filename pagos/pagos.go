@@ -60,16 +60,13 @@ func NewPago(
 ) (*Pago, error) {
 
 	// Comprueba que el pedido exista.
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
+	_, err := pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return nil, err
 	}
 
 	// No permite registrar pagos de pedidos cancelados.
-	if pedido.Estado() == "Cancelado" {
-		return nil, errors.New("el pedido se encuentra cancelado")
-	}
 
 	// Calcula el saldo real utilizando los pagos anteriores.
 	saldo, err := SaldoPendiente(numeroPedido)
@@ -254,6 +251,69 @@ func TotalAbonado(numeroPedido int) int64 {
 	return total
 }
 
+// Devolucion conserva el registro de dinero efectivamente devuelto.
+type Devolucion struct {
+	numeroPedido int
+	monto        int64
+	referencia   string
+	fecha        time.Time
+}
+
+var registroDevoluciones = make(map[int][]Devolucion)
+
+// TotalDevuelto suma las devoluciones efectuadas.
+func TotalDevuelto(numero int) int64 {
+	var total int64
+	for _, d := range registroDevoluciones[numero] {
+		total += d.monto
+	}
+	return total
+}
+
+// TotalNeto conserva los abonos originales y descuenta las devoluciones.
+func TotalNeto(numero int) int64 { return TotalAbonado(numero) - TotalDevuelto(numero) }
+
+// importeExigible devuelve el valor vigente. La cancelacion parcial
+// se integrara posteriormente mediante el valor actualizado del pedido.
+func importeExigible(p *pedidos.Pedido) int64 { return p.ImporteExigible() }
+
+// DevolucionPendiente calcula el exceso de dinero recibido.
+func DevolucionPendiente(numero int) (int64, error) {
+	p, err := pedidos.ConsultarPedido(numero)
+	if err != nil {
+		return 0, err
+	}
+	exceso := TotalNeto(numero) - importeExigible(p)
+	if exceso < 0 {
+		exceso = 0
+	}
+	return exceso, nil
+}
+
+// RegistrarDevolucion registra una devolucion ya realizada, no una transferencia.
+func RegistrarDevolucion(numero int, monto int64, referencia string) error {
+	pendiente, err := DevolucionPendiente(numero)
+	if err != nil {
+		return err
+	}
+	if monto <= 0 || monto > pendiente {
+		return errors.New("monto de devolucion fuera del saldo permitido")
+	}
+	referencia = strings.TrimSpace(referencia)
+	if referencia == "" {
+		return errors.New("indique la referencia de la devolucion")
+	}
+	registroDevoluciones[numero] = append(registroDevoluciones[numero], Devolucion{numero, monto, referencia, time.Now()})
+	return nil
+}
+
+// MostrarDevoluciones presenta los movimientos sin borrar los abonos.
+func MostrarDevoluciones(numero int) {
+	for _, d := range registroDevoluciones[numero] {
+		fmt.Printf("Devolucion: $%.3f | %s | %s\n", float64(d.monto)/1000, d.referencia, d.fecha.Format("02-01-2006"))
+	}
+}
+
 // SaldoPendiente calcula el valor que falta por pagar.
 func SaldoPendiente(numeroPedido int) (int64, error) {
 
@@ -264,13 +324,13 @@ func SaldoPendiente(numeroPedido int) (int64, error) {
 	}
 
 	// Recupera el importe original del pedido.
-	total := pedido.TotalMilesimas()
+	total := importeExigible(pedido)
 
 	// Recupera automaticamente todos los abonos.
-	abonos := TotalAbonado(numeroPedido)
+	abonos := TotalNeto(numeroPedido)
 
 	if abonos > total {
-		return 0, errors.New("los abonos superan el total del pedido")
+		return 0, nil
 	}
 
 	return total - abonos, nil
@@ -285,14 +345,14 @@ func EstadoPago(numeroPedido int) (string, error) {
 		return "", err
 	}
 
-	total := pedido.TotalMilesimas()
-	abonos := TotalAbonado(numeroPedido)
+	total := importeExigible(pedido)
+	abonos := TotalNeto(numeroPedido)
 
 	if abonos > total {
-		return "", errors.New("estado financiero inconsistente")
+		return "Devolucion pendiente", nil
 	}
 
-	if pedido.Estado() == "Cancelado" {
+	if pedido.Estado() == "Cancelado" && total == 0 {
 		return "Pedido cancelado", nil
 	}
 
@@ -424,10 +484,12 @@ func MostrarEstadoCuenta(numeroPedido int) error {
 	}
 
 	fmt.Println("Cantidad solicitada:", pedido.Cantidad())
+	fmt.Printf("Importe original: $%.3f\n", pedido.Total())
+	fmt.Printf("Importe cancelado: $%.3f\n", float64(pedido.TotalMilesimas()-pedido.ImporteExigible())/1000)
 
 	fmt.Printf(
-		"Valor total del pedido: $%.3f\n",
-		pedido.Total(),
+		"Importe exigible: $%.3f\n",
+		float64(importeExigible(pedido))/1000,
 	)
 
 	fmt.Printf(
@@ -440,8 +502,12 @@ func MostrarEstadoCuenta(numeroPedido int) error {
 		float64(saldo)/1000,
 	)
 
+	fmt.Printf("Total devuelto: $%.3f\n", float64(TotalDevuelto(numeroPedido))/1000)
+	pendiente, _ := DevolucionPendiente(numeroPedido)
+	fmt.Printf("Devolucion pendiente: $%.3f\n", float64(pendiente)/1000)
+	MostrarDevoluciones(numeroPedido)
 	fmt.Println("Estado financiero:", estado)
-	fmt.Println("Estado del pedido:", pedido.Estado())
+	fmt.Println("Estado del pedido:", pedido.EstadoVisible())
 
 	return nil
 }
@@ -528,6 +594,7 @@ func GestionarPagos() {
 		fmt.Println("3. Consultar historial de pagos")
 		fmt.Println("4. Listar pedidos con saldo pendiente")
 		fmt.Println("5. Listar pedidos pagados")
+		fmt.Println("6. Registrar devolucion realizada")
 		fmt.Println("0. Regresar al menu principal")
 
 		opcion := leer("Seleccione una opcion: ")
@@ -560,10 +627,7 @@ func GestionarPagos() {
 				continue
 			}
 
-			if pedido.Estado() == "Cancelado" {
-				fmt.Println("Error: el pedido esta cancelado.")
-				continue
-			}
+			_ = pedido
 
 			// Muestra los datos financieros actuales.
 			if err := MostrarEstadoCuenta(numero); err != nil {
@@ -763,10 +827,6 @@ func GestionarPagos() {
 
 			for _, pedido := range pedidos.ListarPedidos() {
 
-				if pedido.Estado() == "Cancelado" {
-					continue
-				}
-
 				saldo, err := SaldoPendiente(
 					pedido.Numero(),
 				)
@@ -824,6 +884,36 @@ func GestionarPagos() {
 
 			if !encontrados {
 				fmt.Println("No existen pedidos completamente pagados.")
+			}
+
+		case "6":
+			numero, err := pedidos.ConvertirNumero(leer("Numero de pedido: "))
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+			pendiente, err := DevolucionPendiente(numero)
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+			fmt.Printf("Devolucion pendiente: $%.3f\n", float64(pendiente)/1000)
+			if pendiente == 0 {
+				continue
+			}
+			monto, err := plantas.ConvertirPrecio(leer("Monto efectivamente devuelto: "))
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+			referencia := leer("Referencia o comprobante: ")
+			if !strings.EqualFold(leer("Confirmar devolucion realizada (S/N): "), "S") {
+				continue
+			}
+			if err := RegistrarDevolucion(numero, monto, referencia); err != nil {
+				fmt.Println("Error:", err)
+			} else {
+				fmt.Println("Devolucion registrada correctamente.")
 			}
 
 		case "0":
