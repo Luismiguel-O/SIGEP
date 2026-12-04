@@ -1,93 +1,895 @@
-package pedidos // Identifica el paquete pedidos de SIGEP.
+package pedidos
 
-import "fmt" // Permite mostrar informacion en la terminal.
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
 
-// RegistrarPedido recibe los datos de un pedido.
-// cliente: nombre de la persona que solicita las plantas.
-// planta: especie y variedad solicitada.
-// cantidad: numero de plantas que necesita el cliente.
-// precio: valor unitario acordado y calcula su valor total.
-// fechaEntrega: fecha prevista para retirar las plantas.
-// Por ahora solo muestra los datos, no los almacena.
-func RegistrarPedido(cliente string, planta string, cantidad int, precio float64, fechaEntrega string) {
+	// Importa los modulos desarrollados anteriormente.
+	"sigep/clientes"
+	"sigep/plantas"
+)
 
-	// Muestra el encabezado del pedido.
-	fmt.Println("===== REGISTRO DE PEDIDO =====")
+// ==================================================
+// 1. STRUCT PEDIDO
+// ==================================================
 
-	// Muestra el nombre del cliente.
-	fmt.Println("Cliente:", cliente)
-
-	// Muestra la planta y su variedad.
-	fmt.Println("Planta:", planta)
-
-	// Muestra la cantidad solicitada.
-	fmt.Println("Cantidad:", cantidad)
-
-	// Muestra el precio de cada planta.
-	fmt.Printf("Precio unitario: $%.2f\n", precio)
-
-	// Muestra la fecha programada de entrega.
-	fmt.Println("Fecha de entrega:", fechaEntrega)
+// Pedido representa una solicitud de plantas realizada
+// por un cliente de la pilonera.
+type Pedido struct {
+	numero        int
+	cedula        string
+	cliente       string
+	codigo        string
+	especie       string
+	variedad      string
+	tipo          string
+	portainjerto  string
+	cantidad      int
+	precio        int64
+	total         int64
+	fechaRegistro time.Time
+	fechaEntrega  time.Time
+	estado        string
+	observaciones string
 }
 
-// ValidarPedido comprueba que los datos numericos sean validos.
-// Devuelve true cuando cantidad y precio son positivos.
+// ==================================================
+// 2. ALMACENAMIENTO EN MEMORIA
+// ==================================================
+
+// El map permite consultar los pedidos mediante
+// su numero identificador.
+var registroPedidos = make(map[int]*Pedido)
+
+// Contador utilizado para generar numeros automaticos.
+// No disminuye cuando se cancela un pedido.
+var ultimoNumero int
+
+// ==================================================
+// 3. CONSTRUCTOR
+// ==================================================
+
+// NewPedido crea un pedido y valida sus datos.
+// El precio se expresa en milesimas de dolar.
+func NewPedido(
+	cedula string,
+	codigo string,
+	cantidad int,
+	precio int64,
+	fechaEntrega string,
+	observaciones string,
+) (*Pedido, error) {
+
+	// Busca al cliente dentro del modulo clientes.
+	cliente, err := clientes.ConsultarCliente(cedula)
+
+	if err != nil {
+		return nil, fmt.Errorf("cliente: %w", err)
+	}
+
+	// Busca el producto dentro del catalogo.
+	producto, err := plantas.ConsultarPlanta(codigo)
+
+	if err != nil {
+		return nil, fmt.Errorf("producto: %w", err)
+	}
+
+	// Valida la cantidad solicitada.
+	if cantidad <= 0 {
+		return nil, errors.New("la cantidad debe ser mayor que cero")
+	}
+
+	// Valida el precio acordado.
+	if precio <= 0 {
+		return nil, errors.New("el precio debe ser mayor que cero")
+	}
+
+	// Evita desbordamientos al calcular el importe.
+	const maximo int64 = 9223372036854775807
+
+	if int64(cantidad) > maximo/precio {
+		return nil, errors.New("el importe supera el rango permitido")
+	}
+
+	// Obtiene automaticamente la fecha del sistema.
+	ahora := time.Now()
+
+	// Crea el pedido con los datos recuperados.
+	pedido := &Pedido{
+		cedula:        cliente.Cedula(),
+		cliente:       cliente.Nombre(),
+		codigo:        producto.Codigo(),
+		especie:       producto.Nombre(),
+		variedad:      producto.Variedad(),
+		tipo:          "Franca",
+		cantidad:      cantidad,
+		precio:        precio,
+		total:         int64(cantidad) * precio,
+		fechaRegistro: ahora,
+		estado:        "Pendiente",
+		observaciones: strings.TrimSpace(observaciones),
+	}
+
+	// Si el producto es injertado, recupera
+	// tambien la informacion del portainjerto.
+	if injerto, ok := producto.(*plantas.PlantaInjertada); ok {
+
+		pedido.tipo = "Injertada"
+		pedido.portainjerto = injerto.Portainjerto()
+	}
+
+	// Valida la fecha de entrega mediante un setter.
+	if err := pedido.SetFechaEntrega(fechaEntrega); err != nil {
+		return nil, err
+	}
+
+	return pedido, nil
+}
+
+// ==================================================
+// 4. GETTERS
+// ==================================================
+
+// Numero devuelve el identificador numerico.
+func (p Pedido) Numero() int {
+	return p.numero
+}
+
+// CodigoPedido devuelve el identificador formateado.
+func (p Pedido) CodigoPedido() string {
+	return fmt.Sprintf("PED-%04d", p.numero)
+}
+
+// Cedula devuelve la identificacion del cliente.
+func (p Pedido) Cedula() string {
+	return p.cedula
+}
+
+// Cliente devuelve el nombre registrado del cliente.
+func (p Pedido) Cliente() string {
+	return p.cliente
+}
+
+// CodigoProducto devuelve el codigo del producto.
+func (p Pedido) CodigoProducto() string {
+	return p.codigo
+}
+
+// Especie devuelve la especie solicitada.
+func (p Pedido) Especie() string {
+	return p.especie
+}
+
+// Variedad devuelve la variedad solicitada.
+func (p Pedido) Variedad() string {
+	return p.variedad
+}
+
+// Tipo devuelve si la planta es franca o injertada.
+func (p Pedido) Tipo() string {
+	return p.tipo
+}
+
+// Portainjerto devuelve el portainjerto seleccionado.
+func (p Pedido) Portainjerto() string {
+	return p.portainjerto
+}
+
+// Cantidad devuelve el numero de plantas solicitadas.
+func (p Pedido) Cantidad() int {
+	return p.cantidad
+}
+
+// PrecioMilesimas devuelve el precio entero.
+func (p Pedido) PrecioMilesimas() int64 {
+	return p.precio
+}
+
+// PrecioUnitario devuelve el precio en dolares.
+func (p Pedido) PrecioUnitario() float64 {
+	return float64(p.precio) / 1000
+}
+
+// TotalMilesimas devuelve el importe entero.
+// Sera utilizado posteriormente en el modulo pagos.
+func (p Pedido) TotalMilesimas() int64 {
+	return p.total
+}
+
+// Total devuelve el importe en dolares.
+func (p Pedido) Total() float64 {
+	return float64(p.total) / 1000
+}
+
+// FechaRegistro devuelve la fecha de creacion.
+func (p Pedido) FechaRegistro() string {
+	return p.fechaRegistro.Format("02-01-2006")
+}
+
+// FechaEntrega devuelve la fecha programada.
+func (p Pedido) FechaEntrega() string {
+	return p.fechaEntrega.Format("02-01-2006")
+}
+
+// Estado devuelve el estado actual del pedido.
+func (p Pedido) Estado() string {
+	return p.estado
+}
+
+// Observaciones devuelve las notas adicionales.
+func (p Pedido) Observaciones() string {
+	return p.observaciones
+}
+
+// ==================================================
+// 5. SETTERS
+// ==================================================
+
+// SetFechaEntrega modifica y valida la fecha de entrega.
+func (p *Pedido) SetFechaEntrega(fecha string) error {
+
+	// Impide modificar pedidos cancelados o entregados.
+	if p.estado == "Cancelado" || p.estado == "Entregado" {
+		return errors.New("el pedido ya se encuentra cerrado")
+	}
+
+	// Convierte el texto en una fecha real.
+	nuevaFecha, err := time.ParseInLocation(
+		"02-01-2006",
+		strings.TrimSpace(fecha),
+		time.Local,
+	)
+
+	if err != nil {
+		return errors.New("fecha no valida, utilice DD-MM-AAAA")
+	}
+
+	// Obtiene la fecha actual sin considerar la hora.
+	ahora := time.Now()
+
+	hoy := time.Date(
+		ahora.Year(),
+		ahora.Month(),
+		ahora.Day(),
+		0, 0, 0, 0,
+		time.Local,
+	)
+
+	// Evita programar entregas en fechas pasadas.
+	if nuevaFecha.Before(hoy) {
+		return errors.New("la fecha de entrega no puede ser anterior a hoy")
+	}
+
+	p.fechaEntrega = nuevaFecha
+
+	return nil
+}
+
+// SetObservaciones modifica las notas del pedido.
+func (p *Pedido) SetObservaciones(observaciones string) error {
+
+	if p.estado == "Cancelado" || p.estado == "Entregado" {
+		return errors.New("el pedido ya se encuentra cerrado")
+	}
+
+	p.observaciones = strings.TrimSpace(observaciones)
+
+	return nil
+}
+
+// SetEstado controla los cambios de estado del pedido.
+// SetEstado controla las transiciones permitidas del pedido.
+// Utiliza un receptor por puntero para modificar el objeto original.
+func (p *Pedido) SetEstado(estado string) error {
+
+	switch p.estado {
+
+	case "Pendiente":
+		if estado != "En produccion" && estado != "Cancelado" {
+			return errors.New("cambio de estado no permitido")
+		}
+
+	case "En produccion":
+		if estado != "Listo para entrega" {
+			return errors.New("cambio de estado no permitido")
+		}
+
+	case "Listo para entrega":
+		// Permite realizar una entrega parcial o completa.
+		if estado != "Entregado parcialmente" && estado != "Entregado" {
+			return errors.New("cambio de estado no permitido")
+		}
+
+	case "Entregado parcialmente":
+		// Permite continuar entregando hasta completar el pedido.
+		if estado != "Entregado parcialmente" && estado != "Entregado" {
+			return errors.New("cambio de estado no permitido")
+		}
+
+	default:
+		return errors.New("el pedido ya se encuentra cerrado")
+	}
+
+	p.estado = estado
+
+	return nil
+}
+
+// ==================================================
+// 6. METODOS DEL PEDIDO
+// ==================================================
+
+// Resumen devuelve una descripcion breve del pedido.
+func (p Pedido) Resumen() string {
+
+	return fmt.Sprintf(
+		"%s | %s | %s | %s | %d plantas | $%.3f | %s",
+		p.CodigoPedido(),
+		p.cliente,
+		p.variedad,
+		p.tipo,
+		p.cantidad,
+		p.Total(),
+		p.estado,
+	)
+}
+
+// MostrarDetalle presenta toda la informacion del pedido.
+func (p Pedido) MostrarDetalle() {
+
+	fmt.Println("\n===== DETALLE DEL PEDIDO =====")
+
+	fmt.Println("Numero de pedido:", p.CodigoPedido())
+	fmt.Println("Cliente:", p.cliente)
+	fmt.Println("Cedula:", p.cedula)
+	fmt.Println("Codigo del producto:", p.codigo)
+	fmt.Println("Especie:", p.especie)
+	fmt.Println("Variedad:", p.variedad)
+	fmt.Println("Tipo de planta:", p.tipo)
+
+	// Solo muestra el portainjerto cuando corresponde.
+	if p.tipo == "Injertada" {
+		fmt.Println("Portainjerto:", p.portainjerto)
+	}
+
+	fmt.Println("Cantidad solicitada:", p.cantidad)
+	fmt.Printf("Precio unitario: $%.3f\n", p.PrecioUnitario())
+	fmt.Printf("Valor total: $%.3f\n", p.Total())
+	fmt.Println("Fecha de registro:", p.FechaRegistro())
+	fmt.Println("Fecha de entrega:", p.FechaEntrega())
+	fmt.Println("Estado:", p.estado)
+
+	if p.observaciones != "" {
+		fmt.Println("Observaciones:", p.observaciones)
+	}
+}
+
+// ==================================================
+// 7. OPERACIONES DE GESTION
+// ==================================================
+
+// RegistrarPedido valida, numera y almacena un pedido.
+func RegistrarPedido(
+	cedula string,
+	codigo string,
+	cantidad int,
+	precio int64,
+	fechaEntrega string,
+	observaciones string,
+) (*Pedido, error) {
+
+	// Primero valida todos los datos.
+	pedido, err := NewPedido(
+		cedula,
+		codigo,
+		cantidad,
+		precio,
+		fechaEntrega,
+		observaciones,
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
+	// Solo genera un numero cuando el pedido es valido.
+	ultimoNumero++
+
+	pedido.numero = ultimoNumero
+
+	// Almacena el pedido utilizando su numero como clave.
+	registroPedidos[pedido.numero] = pedido
+
+	return pedido, nil
+}
+
+// ConsultarPedido busca un pedido por su numero.
+func ConsultarPedido(numero int) (*Pedido, error) {
+
+	pedido, existe := registroPedidos[numero]
+
+	if !existe {
+		return nil, errors.New("pedido no encontrado")
+	}
+
+	return pedido, nil
+}
+
+// ListarPedidos devuelve un slice ordenado de pedidos.
+func ListarPedidos() []*Pedido {
+
+	lista := make([]*Pedido, 0, len(registroPedidos))
+
+	for _, pedido := range registroPedidos {
+		lista = append(lista, pedido)
+	}
+
+	// Ordena los pedidos por su numero.
+	sort.Slice(lista, func(i, j int) bool {
+		return lista[i].Numero() < lista[j].Numero()
+	})
+
+	return lista
+}
+
+// ListarPedidosCliente devuelve los pedidos de un cliente.
+func ListarPedidosCliente(cedula string) []*Pedido {
+
+	cedula = strings.TrimSpace(cedula)
+
+	lista := make([]*Pedido, 0)
+
+	for _, pedido := range ListarPedidos() {
+
+		if pedido.Cedula() == cedula {
+			lista = append(lista, pedido)
+		}
+	}
+
+	return lista
+}
+
+// ActualizarPedido modifica la fecha y las observaciones.
+func ActualizarPedido(
+	numero int,
+	fechaEntrega string,
+	observaciones string,
+) error {
+
+	pedido, err := ConsultarPedido(numero)
+
+	if err != nil {
+		return err
+	}
+
+	// Utiliza una copia para evitar cambios parciales.
+	copia := *pedido
+
+	if err := copia.SetFechaEntrega(fechaEntrega); err != nil {
+		return err
+	}
+
+	if err := copia.SetObservaciones(observaciones); err != nil {
+		return err
+	}
+
+	*pedido = copia
+
+	return nil
+}
+
+// CancelarPedido cambia el estado sin eliminar el registro.
+func CancelarPedido(numero int) error {
+
+	pedido, err := ConsultarPedido(numero)
+
+	if err != nil {
+		return err
+	}
+
+	return pedido.SetEstado("Cancelado")
+}
+
+// ==================================================
+// 8. FUNCIONES AUXILIARES
+// ==================================================
+
+// ConvertirNumero permite consultar utilizando
+// el numero 1 o el codigo completo PED-0001.
+func ConvertirNumero(texto string) (int, error) {
+
+	texto = strings.ToUpper(strings.TrimSpace(texto))
+
+	texto = strings.TrimPrefix(texto, "PED-")
+
+	numero, err := strconv.Atoi(texto)
+
+	if err != nil || numero <= 0 {
+		return 0, errors.New("numero de pedido no valido")
+	}
+
+	return numero, nil
+}
+
+// ValidarPedido conserva la funcion de la primera etapa.
 func ValidarPedido(cantidad int, precio float64) bool {
 
-	// && significa que ambas condiciones deben cumplirse.
-	return cantidad > 0 && precio > 0
+	return cantidad > 0 &&
+		precio > 0 &&
+		!math.IsNaN(precio) &&
+		!math.IsInf(precio, 0)
 }
 
-// CalcularTotalPedido calcula el valor del pedido original.
-// Solo cobra las plantas solicitadas por el cliente.
-// Las plantas de cortesia no forman parte de este calculo.
+// CalcularTotalPedido conserva el calculo del Autonomo 1.
 func CalcularTotalPedido(cantidad int, precio float64) float64 {
 
-	// Convierte cantidad a float64 y multiplica por el precio.
 	return float64(cantidad) * precio
 }
 
-// ConsultarPedido recibe el numero identificador de un pedido.
-// Devuelve un mensaje de texto de tipo string.
-// La busqueda real se desarrollara en otra etapa.
-func ConsultarPedido(numero int) string {
+// ==================================================
+// 9. MENU DE GESTION DE PEDIDOS
+// ==================================================
 
-	// Sprintf construye un texto incluyendo el numero recibido.
-	return fmt.Sprintf("Consulta pendiente del pedido Nro. %d", numero)
-}
-
-// GestionarPedidos solicita los datos y calcula el total.
+// GestionarPedidos permite registrar y consultar pedidos.
 func GestionarPedidos() {
-	var cliente, planta, fechaEntrega string // Datos de texto.
-	var cantidad int                         // Numero de plantas.
-	var precio float64                       // Precio unitario.
 
-	fmt.Println("===== GESTION DE PEDIDOS =====")
+	lector := bufio.NewScanner(os.Stdin)
 
-	fmt.Print("Ingrese el cliente (sin espacios): ")
-	fmt.Scan(&cliente) // Lee el cliente.
+	// Funcion auxiliar para leer textos completos.
+	leer := func(mensaje string) string {
 
-	fmt.Print("Ingrese la planta y variedad (sin espacios): ")
-	fmt.Scan(&planta) // Lee la planta.
+		fmt.Print(mensaje)
 
-	fmt.Print("Ingrese la cantidad: ")
-	fmt.Scan(&cantidad) // Lee la cantidad.
+		if lector.Scan() {
+			return strings.TrimSpace(lector.Text())
+		}
 
-	fmt.Print("Ingrese el precio unitario: ")
-	fmt.Scan(&precio) // Lee el precio.
+		return ""
+	}
 
-	fmt.Print("Ingrese la fecha de entrega (DD-MM-AAAA): ")
-	fmt.Scan(&fechaEntrega) // Lee la fecha.
+	for {
 
-	if ValidarPedido(cantidad, precio) { // Comprueba el pedido.
-		RegistrarPedido(cliente, planta, cantidad, precio, fechaEntrega)
+		fmt.Println("\n===== GESTION DE PEDIDOS =====")
+		fmt.Println("1. Registrar nuevo pedido")
+		fmt.Println("2. Consultar pedido")
+		fmt.Println("3. Listar todos los pedidos")
+		fmt.Println("4. Consultar pedidos por cliente")
+		fmt.Println("5. Actualizar pedido")
+		fmt.Println("6. Cancelar pedido")
+		fmt.Println("0. Regresar al menu principal")
 
-		// Calcula el valor total del pedido.
-		total := CalcularTotalPedido(cantidad, precio)
+		opcion := leer("Seleccione una opcion: ")
 
-		// Muestra el resultado con dos decimales.
-		fmt.Printf("TOTAL DEL PEDIDO: $%.2f\n", total)
-	} else {
-		fmt.Println("Error: cantidad o precio incorrectos.")
+		if opcion == "" {
+			return
+		}
+
+		switch opcion {
+
+		case "1":
+
+			fmt.Println("\n===== NUEVO PEDIDO =====")
+
+			// Busca al cliente mediante su cedula.
+			cedula := leer("Ingrese la cedula del cliente: ")
+
+			cliente, err := clientes.ConsultarCliente(cedula)
+
+			// Si el cliente no existe, permite registrarlo
+			// directamente desde el modulo de pedidos.
+			if err != nil {
+
+				fmt.Println("\nEl cliente no se encuentra registrado.")
+
+				respuesta := strings.ToUpper(
+					leer("Desea registrar un nuevo cliente? (S/N): "),
+				)
+
+				// Si el usuario no desea registrarlo,
+				// regresa al menu de pedidos.
+				if respuesta != "S" {
+					fmt.Println("Registro del pedido no realizado.")
+					continue
+				}
+
+				fmt.Println("\n===== REGISTRO DE NUEVO CLIENTE =====")
+
+				// Reutiliza la cedula ingresada anteriormente.
+				fmt.Println("Cedula:", cedula)
+
+				// Solicita los datos restantes del cliente.
+				nombre := leer("Ingrese el nombre completo: ")
+				telefono := leer("Ingrese el telefono: ")
+
+				// Reutiliza la funcion del modulo clientes.
+				// No es necesario duplicar la logica de registro.
+				err = clientes.RegistrarCliente(
+					nombre,
+					cedula,
+					telefono,
+				)
+
+				// Comprueba que el registro sea correcto.
+				if err != nil {
+					fmt.Println("Error:", err)
+					continue
+				}
+
+				fmt.Println("Cliente registrado correctamente.")
+
+				// Recupera el cliente recien registrado.
+				cliente, err = clientes.ConsultarCliente(cedula)
+
+				if err != nil {
+					fmt.Println("Error:", err)
+					continue
+				}
+
+				fmt.Println("\n===== CONTINUACION DEL PEDIDO =====")
+			}
+
+			// Continua normalmente con el registro del pedido.
+			fmt.Println("Cliente encontrado:", cliente.Nombre())
+
+			// Busca el producto seleccionado.
+			codigo := leer("Ingrese el codigo del producto: ")
+
+			producto, err := plantas.ConsultarPlanta(codigo)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			fmt.Println("Producto encontrado:")
+			plantas.MostrarProducto(producto)
+
+			// Solicita la cantidad de plantas.
+			cantidad, err := strconv.Atoi(
+				leer("Ingrese la cantidad solicitada: "),
+			)
+
+			if err != nil || cantidad <= 0 {
+				fmt.Println("Error: cantidad no valida.")
+				continue
+			}
+
+			// Recupera automaticamente el precio del catalogo.
+			precio := producto.PrecioMilesimas()
+
+			fmt.Printf(
+				"Precio del catalogo: $%.3f\n",
+				producto.PrecioUnitario(),
+			)
+
+			// Permite acordar un precio diferente
+			// sin modificar el catalogo general.
+			respuesta := strings.ToUpper(
+				leer("Desea acordar otro precio? (S/N): "),
+			)
+
+			if respuesta == "S" {
+
+				precio, err = plantas.ConvertirPrecio(
+					leer("Ingrese el precio acordado: "),
+				)
+
+				if err != nil {
+					fmt.Println("Error:", err)
+					continue
+				}
+
+			} else if respuesta != "N" {
+
+				fmt.Println("Error: ingrese S o N.")
+				continue
+			}
+
+			fecha := leer("Fecha de entrega (DD-MM-AAAA): ")
+
+			observaciones := leer(
+				"Observaciones (Enter para omitir): ",
+			)
+
+			// Crea una vista previa sin consumir
+			// todavia un numero de pedido.
+			vistaPrevia, err := NewPedido(
+				cedula,
+				codigo,
+				cantidad,
+				precio,
+				fecha,
+				observaciones,
+			)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			fmt.Println("\n===== CONFIRMACION DEL PEDIDO =====")
+			fmt.Println("Cliente:", vistaPrevia.Cliente())
+			fmt.Println("Variedad:", vistaPrevia.Variedad())
+			fmt.Println("Tipo:", vistaPrevia.Tipo())
+
+			if vistaPrevia.Tipo() == "Injertada" {
+				fmt.Println(
+					"Portainjerto:",
+					vistaPrevia.Portainjerto(),
+				)
+			}
+
+			fmt.Println("Cantidad:", vistaPrevia.Cantidad())
+
+			fmt.Printf(
+				"Precio unitario: $%.3f\n",
+				vistaPrevia.PrecioUnitario(),
+			)
+
+			fmt.Printf(
+				"Valor total: $%.3f\n",
+				vistaPrevia.Total(),
+			)
+
+			fmt.Println("Fecha de entrega:", vistaPrevia.FechaEntrega())
+
+			confirmar := strings.ToUpper(
+				leer("Confirma el pedido? (S/N): "),
+			)
+
+			if confirmar != "S" {
+				fmt.Println("Registro no realizado.")
+				continue
+			}
+
+			// Registra y genera automaticamente el numero.
+			pedido, err := RegistrarPedido(
+				cedula,
+				codigo,
+				cantidad,
+				precio,
+				fecha,
+				observaciones,
+			)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			fmt.Println("\nPedido registrado correctamente.")
+
+			pedido.MostrarDetalle()
+
+		case "2":
+
+			numero, err := ConvertirNumero(
+				leer("Ingrese el numero de pedido: "),
+			)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			pedido, err := ConsultarPedido(numero)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+			} else {
+				pedido.MostrarDetalle()
+			}
+
+		case "3":
+
+			lista := ListarPedidos()
+
+			if len(lista) == 0 {
+				fmt.Println("No existen pedidos registrados.")
+				continue
+			}
+
+			fmt.Println("\n===== LISTADO DE PEDIDOS =====")
+
+			for _, pedido := range lista {
+				fmt.Println(pedido.Resumen())
+			}
+
+		case "4":
+
+			cedula := leer("Ingrese la cedula del cliente: ")
+
+			lista := ListarPedidosCliente(cedula)
+
+			if len(lista) == 0 {
+				fmt.Println("No existen pedidos para este cliente.")
+				continue
+			}
+
+			fmt.Println("\n===== PEDIDOS DEL CLIENTE =====")
+
+			for _, pedido := range lista {
+				fmt.Println(pedido.Resumen())
+			}
+
+		case "5":
+
+			numero, err := ConvertirNumero(
+				leer("Ingrese el numero de pedido: "),
+			)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			fecha := leer("Nueva fecha de entrega (DD-MM-AAAA): ")
+
+			observaciones := leer("Nuevas observaciones: ")
+
+			err = ActualizarPedido(
+				numero,
+				fecha,
+				observaciones,
+			)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+			} else {
+				fmt.Println("Pedido actualizado correctamente.")
+			}
+
+		case "6":
+
+			numero, err := ConvertirNumero(
+				leer("Ingrese el numero de pedido: "),
+			)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			pedido, err := ConsultarPedido(numero)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+				continue
+			}
+
+			pedido.MostrarDetalle()
+
+			confirmar := strings.ToUpper(
+				leer("Confirma la cancelacion? (S/N): "),
+			)
+
+			if confirmar != "S" {
+				fmt.Println("Operacion no realizada.")
+				continue
+			}
+
+			err = CancelarPedido(numero)
+
+			if err != nil {
+				fmt.Println("Error:", err)
+			} else {
+				fmt.Println("Pedido cancelado correctamente.")
+			}
+
+		case "0":
+
+			return
+
+		default:
+
+			fmt.Println("Opcion no valida.")
+		}
 	}
 }
