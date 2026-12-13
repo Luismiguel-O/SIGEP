@@ -49,13 +49,21 @@ type Pedido struct {
 // 2. ALMACENAMIENTO EN MEMORIA
 // ==================================================
 
-// El map permite consultar los pedidos mediante
-// su numero identificador.
-var registroPedidos = make(map[int]*Pedido)
+// GestorPedidos encapsula los pedidos, su numeración y la coordinación de cancelaciones.
+type GestorPedidos struct {
+	clientes *clientes.GestorClientes
+	plantas  *plantas.GestorPlantas
+	stock    *stock.GestorStock
 
-// Contador utilizado para generar numeros automaticos.
-// No disminuye cuando se cancela un pedido.
-var ultimoNumero int
+	registroPedidos        map[int]*Pedido
+	ultimoNumero           int
+	coordinadorCancelacion func(*Pedido) (int, error)
+}
+
+// NewGestorPedidos crea un registro independiente de pedidos.
+func NewGestorPedidos(clientes *clientes.GestorClientes, plantas *plantas.GestorPlantas, stock *stock.GestorStock) *GestorPedidos {
+	return &GestorPedidos{clientes: clientes, plantas: plantas, stock: stock, registroPedidos: make(map[int]*Pedido)}
+}
 
 // ==================================================
 // 3. CONSTRUCTOR
@@ -63,7 +71,7 @@ var ultimoNumero int
 
 // NewPedido crea un pedido y valida sus datos.
 // El precio se expresa en milesimas de dolar.
-func NewPedido(
+func (g *GestorPedidos) NewPedido(
 	cedula string,
 	codigo string,
 	cantidad int,
@@ -73,14 +81,14 @@ func NewPedido(
 ) (*Pedido, error) {
 
 	// Busca al cliente dentro del modulo clientes.
-	cliente, err := clientes.ConsultarCliente(cedula)
+	cliente, err := g.clientes.ConsultarCliente(cedula)
 
 	if err != nil {
 		return nil, fmt.Errorf("cliente: %w", err)
 	}
 
 	// Busca el producto dentro del catalogo.
-	producto, err := plantas.ConsultarPlanta(codigo)
+	producto, err := g.plantas.ConsultarPlanta(codigo)
 
 	if err != nil {
 		return nil, fmt.Errorf("producto: %w", err)
@@ -401,7 +409,7 @@ func (p Pedido) MostrarDetalle() {
 // ==================================================
 
 // RegistrarPedido valida, numera y almacena un pedido.
-func RegistrarPedido(
+func (g *GestorPedidos) RegistrarPedido(
 	cedula string,
 	codigo string,
 	cantidad int,
@@ -411,7 +419,7 @@ func RegistrarPedido(
 ) (*Pedido, error) {
 
 	// Primero valida todos los datos.
-	pedido, err := NewPedido(
+	pedido, err := g.NewPedido(
 		cedula,
 		codigo,
 		cantidad,
@@ -425,12 +433,12 @@ func RegistrarPedido(
 	}
 
 	// Solo genera un numero cuando el pedido es valido.
-	ultimoNumero++
+	g.ultimoNumero++
 
-	pedido.numero = ultimoNumero
+	pedido.numero = g.ultimoNumero
 
 	// Almacena el pedido utilizando su numero como clave.
-	registroPedidos[pedido.numero] = pedido
+	g.registroPedidos[pedido.numero] = pedido
 
 	return pedido, nil
 }
@@ -443,35 +451,35 @@ func (p Pedido) NumeroLote() int { return p.numeroLote }
 
 // RegistrarPedidoStock valida el pedido antes de reservar plantas.
 // Solo consume el numero consecutivo si la reserva es exitosa.
-func RegistrarPedidoStock(cedula, codigo string, cantidad int, precio int64, fechaEntrega, observaciones string, numeroLote int) (*Pedido, error) {
-	pedido, err := NewPedido(cedula, codigo, cantidad, precio, fechaEntrega, observaciones)
+func (g *GestorPedidos) RegistrarPedidoStock(cedula, codigo string, cantidad int, precio int64, fechaEntrega, observaciones string, numeroLote int) (*Pedido, error) {
+	pedido, err := g.NewPedido(cedula, codigo, cantidad, precio, fechaEntrega, observaciones)
 	if err != nil {
 		return nil, err
 	}
-	lote, err := stock.ConsultarLote(numeroLote)
+	lote, err := g.stock.ConsultarLote(numeroLote)
 	if err != nil {
 		return nil, err
 	}
 	if !strings.EqualFold(lote.Codigo(), pedido.codigo) {
 		return nil, errors.New("el lote no corresponde al producto solicitado")
 	}
-	pedido.numero = ultimoNumero + 1
-	if err := stock.ReservarStock(numeroLote, cantidad, pedido.CodigoPedido()); err != nil {
+	pedido.numero = g.ultimoNumero + 1
+	if err := g.stock.ReservarStock(numeroLote, cantidad, pedido.CodigoPedido()); err != nil {
 		return nil, err
 	}
 	pedido.modalidad = "Stock"
 	pedido.numeroLote = numeroLote
 	// El lote reservado ya esta listo para entregar.
 	pedido.estado = "Listo para entrega"
-	ultimoNumero++
-	registroPedidos[pedido.numero] = pedido
+	g.ultimoNumero++
+	g.registroPedidos[pedido.numero] = pedido
 	return pedido, nil
 }
 
 // ConsultarPedido busca un pedido por su numero.
-func ConsultarPedido(numero int) (*Pedido, error) {
+func (g *GestorPedidos) ConsultarPedido(numero int) (*Pedido, error) {
 
-	pedido, existe := registroPedidos[numero]
+	pedido, existe := g.registroPedidos[numero]
 
 	if !existe {
 		return nil, errors.New("pedido no encontrado")
@@ -481,11 +489,11 @@ func ConsultarPedido(numero int) (*Pedido, error) {
 }
 
 // ListarPedidos devuelve un slice ordenado de pedidos.
-func ListarPedidos() []*Pedido {
+func (g *GestorPedidos) ListarPedidos() []*Pedido {
 
-	lista := make([]*Pedido, 0, len(registroPedidos))
+	lista := make([]*Pedido, 0, len(g.registroPedidos))
 
-	for _, pedido := range registroPedidos {
+	for _, pedido := range g.registroPedidos {
 		lista = append(lista, pedido)
 	}
 
@@ -498,13 +506,13 @@ func ListarPedidos() []*Pedido {
 }
 
 // ListarPedidosCliente devuelve los pedidos de un cliente.
-func ListarPedidosCliente(cedula string) []*Pedido {
+func (g *GestorPedidos) ListarPedidosCliente(cedula string) []*Pedido {
 
 	cedula = strings.TrimSpace(cedula)
 
 	lista := make([]*Pedido, 0)
 
-	for _, pedido := range ListarPedidos() {
+	for _, pedido := range g.ListarPedidos() {
 
 		if pedido.Cedula() == cedula {
 			lista = append(lista, pedido)
@@ -515,13 +523,13 @@ func ListarPedidosCliente(cedula string) []*Pedido {
 }
 
 // ActualizarPedido modifica la fecha y las observaciones.
-func ActualizarPedido(
+func (g *GestorPedidos) ActualizarPedido(
 	numero int,
 	fechaEntrega string,
 	observaciones string,
 ) error {
 
-	pedido, err := ConsultarPedido(numero)
+	pedido, err := g.ConsultarPedido(numero)
 
 	if err != nil {
 		return err
@@ -544,10 +552,11 @@ func ActualizarPedido(
 }
 
 // El coordinador se registra desde entregas para evitar importaciones circulares.
-var coordinadorCancelacion func(*Pedido) (int, error)
 
 // ConfigurarCancelacion conecta las operaciones de inventario y entregas.
-func ConfigurarCancelacion(f func(*Pedido) (int, error)) { coordinadorCancelacion = f }
+func (g *GestorPedidos) ConfigurarCancelacion(f func(*Pedido) (int, error)) {
+	g.coordinadorCancelacion = f
+}
 
 // ImporteExigible conserva el valor original y descuenta lo cancelado.
 func (p Pedido) ImporteExigible() int64 { return p.total - p.importeCancelado }
@@ -556,18 +565,18 @@ func (p Pedido) ImporteExigible() int64 { return p.total - p.importeCancelado }
 func (p Pedido) CantidadCancelada() int { return p.cantidadCancelada }
 
 // CancelarPedido cierra las entregas pendientes sin borrar el historial.
-func CancelarPedido(numero int) error {
-	p, err := ConsultarPedido(numero)
+func (g *GestorPedidos) CancelarPedido(numero int) error {
+	p, err := g.ConsultarPedido(numero)
 	if err != nil {
 		return err
 	}
 	if p.estado == "Cancelado" || p.estado == "Entregado" {
 		return errors.New("el pedido ya esta cerrado")
 	}
-	if coordinadorCancelacion == nil {
+	if g.coordinadorCancelacion == nil {
 		return errors.New("coordinador de cancelacion no configurado")
 	}
-	entregadas, err := coordinadorCancelacion(p)
+	entregadas, err := g.coordinadorCancelacion(p)
 	if err != nil {
 		return err
 	}
@@ -618,7 +627,7 @@ func CalcularTotalPedido(cantidad int, precio float64) float64 {
 // ==================================================
 
 // GestionarPedidos permite registrar y consultar pedidos.
-func GestionarPedidos() {
+func (g *GestorPedidos) GestionarPedidos() {
 
 	lector := bufio.NewScanner(os.Stdin)
 
@@ -660,7 +669,7 @@ func GestionarPedidos() {
 			// Busca al cliente mediante su cedula.
 			cedula := leer("Ingrese la cedula del cliente: ")
 
-			cliente, err := clientes.ConsultarCliente(cedula)
+			cliente, err := g.clientes.ConsultarCliente(cedula)
 
 			// Si el cliente no existe, permite registrarlo
 			// directamente desde el modulo de pedidos.
@@ -690,7 +699,7 @@ func GestionarPedidos() {
 
 				// Reutiliza la funcion del modulo clientes.
 				// No es necesario duplicar la logica de registro.
-				err = clientes.RegistrarCliente(
+				err = g.clientes.RegistrarCliente(
 					nombre,
 					cedula,
 					telefono,
@@ -705,7 +714,7 @@ func GestionarPedidos() {
 				fmt.Println("Cliente registrado correctamente.")
 
 				// Recupera el cliente recien registrado.
-				cliente, err = clientes.ConsultarCliente(cedula)
+				cliente, err = g.clientes.ConsultarCliente(cedula)
 
 				if err != nil {
 					fmt.Println("Error:", err)
@@ -721,7 +730,7 @@ func GestionarPedidos() {
 			// Busca el producto seleccionado.
 			codigo := leer("Ingrese el codigo del producto: ")
 
-			producto, err := plantas.ConsultarPlanta(codigo)
+			producto, err := g.plantas.ConsultarPlanta(codigo)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -735,8 +744,8 @@ func GestionarPedidos() {
 			modalidad := leer("Modalidad (1. Produccion / 2. Stock): ")
 			numeroLote := 0
 			if modalidad == "2" {
-				stock.MostrarPorProducto(producto.Codigo())
-				if stock.CantidadDisponible(producto.Codigo()) == 0 {
+				g.stock.MostrarPorProducto(producto.Codigo())
+				if g.stock.CantidadDisponible(producto.Codigo()) == 0 {
 					continue
 				}
 				texto := strings.TrimPrefix(strings.ToUpper(leer("Seleccione el lote (STK-0001 o 1): ")), "STK-")
@@ -745,7 +754,7 @@ func GestionarPedidos() {
 					fmt.Println("Lote no valido.")
 					continue
 				}
-				lote, err := stock.ConsultarLote(numeroLote)
+				lote, err := g.stock.ConsultarLote(numeroLote)
 				if err != nil || !strings.EqualFold(lote.Codigo(), producto.Codigo()) || lote.Estado() != "Disponible" {
 					fmt.Println("Lote no disponible para este producto.")
 					continue
@@ -766,7 +775,7 @@ func GestionarPedidos() {
 			}
 
 			if numeroLote != 0 {
-				lote, _ := stock.ConsultarLote(numeroLote)
+				lote, _ := g.stock.ConsultarLote(numeroLote)
 				if cantidad > lote.Cantidad() {
 					fmt.Println("Stock insuficiente en el lote elegido.")
 					continue
@@ -811,7 +820,7 @@ func GestionarPedidos() {
 
 			// Crea una vista previa sin consumir
 			// todavia un numero de pedido.
-			vistaPrevia, err := NewPedido(
+			vistaPrevia, err := g.NewPedido(
 				cedula,
 				codigo,
 				cantidad,
@@ -866,9 +875,9 @@ func GestionarPedidos() {
 			// Registra y genera automaticamente el numero.
 			var pedido *Pedido
 			if numeroLote != 0 {
-				pedido, err = RegistrarPedidoStock(cedula, codigo, cantidad, precio, fecha, observaciones, numeroLote)
+				pedido, err = g.RegistrarPedidoStock(cedula, codigo, cantidad, precio, fecha, observaciones, numeroLote)
 			} else {
-				pedido, err = RegistrarPedido(cedula, codigo, cantidad, precio, fecha, observaciones)
+				pedido, err = g.RegistrarPedido(cedula, codigo, cantidad, precio, fecha, observaciones)
 			}
 
 			if err != nil {
@@ -891,7 +900,7 @@ func GestionarPedidos() {
 				continue
 			}
 
-			pedido, err := ConsultarPedido(numero)
+			pedido, err := g.ConsultarPedido(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -901,7 +910,7 @@ func GestionarPedidos() {
 
 		case "3":
 
-			lista := ListarPedidos()
+			lista := g.ListarPedidos()
 
 			if len(lista) == 0 {
 				fmt.Println("No existen pedidos registrados.")
@@ -918,7 +927,7 @@ func GestionarPedidos() {
 
 			cedula := leer("Ingrese la cedula del cliente: ")
 
-			lista := ListarPedidosCliente(cedula)
+			lista := g.ListarPedidosCliente(cedula)
 
 			if len(lista) == 0 {
 				fmt.Println("No existen pedidos para este cliente.")
@@ -946,7 +955,7 @@ func GestionarPedidos() {
 
 			observaciones := leer("Nuevas observaciones: ")
 
-			err = ActualizarPedido(
+			err = g.ActualizarPedido(
 				numero,
 				fecha,
 				observaciones,
@@ -969,7 +978,7 @@ func GestionarPedidos() {
 				continue
 			}
 
-			pedido, err := ConsultarPedido(numero)
+			pedido, err := g.ConsultarPedido(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -987,7 +996,7 @@ func GestionarPedidos() {
 				continue
 			}
 
-			err = CancelarPedido(numero)
+			err = g.CancelarPedido(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -1004,12 +1013,4 @@ func GestionarPedidos() {
 			fmt.Println("Opcion no valida.")
 		}
 	}
-}
-
-// init conecta la validacion de clientes al cargar el paquete pedidos.
-// La funcion consulta todos los pedidos, sin excluir los cancelados.
-func init() {
-	clientes.ConfigurarValidadorEliminacion(func(cedula string) bool {
-		return len(ListarPedidosCliente(cedula)) > 0
-	})
 }

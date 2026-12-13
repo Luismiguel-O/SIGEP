@@ -219,34 +219,42 @@ func (p PlantaInjertada) Resumen() string {
 // 4. CATALOGO Y POLIMORFISMO
 // ==================================================
 
-// El map almacena diferentes tipos de plantas
-// mediante la interfaz Producto.
-var catalogo = make(map[string]Producto)
+// GestorPlantas encapsula un catálogo de plantas francas e injertadas.
+type GestorPlantas struct {
+	catalogo map[string]Producto
+}
+
+// NewGestorPlantas crea un catálogo independiente con los productos iniciales.
+func NewGestorPlantas() *GestorPlantas {
+	g := &GestorPlantas{catalogo: make(map[string]Producto)}
+	g.cargarCatalogoInicial()
+	return g
+}
 
 // RegistrarProducto almacena una planta franca
 // o injertada mediante la misma interfaz.
-func RegistrarProducto(producto Producto) error {
+func (g *GestorPlantas) RegistrarProducto(producto Producto) error {
 
 	if producto == nil {
 		return errors.New("producto no valido")
 	}
 
 	// Comprueba que el codigo no este registrado.
-	if _, existe := catalogo[producto.Codigo()]; existe {
+	if _, existe := g.catalogo[producto.Codigo()]; existe {
 		return errors.New("ya existe un producto con ese codigo")
 	}
 
-	catalogo[producto.Codigo()] = producto
+	g.catalogo[producto.Codigo()] = producto
 
 	return nil
 }
 
 // ConsultarPlanta busca un producto por su codigo.
-func ConsultarPlanta(codigo string) (Producto, error) {
+func (g *GestorPlantas) ConsultarPlanta(codigo string) (Producto, error) {
 
 	codigo = strings.ToUpper(strings.TrimSpace(codigo))
 
-	producto, existe := catalogo[codigo]
+	producto, existe := g.catalogo[codigo]
 
 	if !existe {
 		return nil, errors.New("producto no encontrado")
@@ -256,12 +264,12 @@ func ConsultarPlanta(codigo string) (Producto, error) {
 }
 
 // ListarPlantas devuelve un slice de productos.
-func ListarPlantas() []Producto {
+func (g *GestorPlantas) ListarPlantas() []Producto {
 
-	lista := make([]Producto, 0, len(catalogo))
+	lista := make([]Producto, 0, len(g.catalogo))
 
 	// Recorre todos los productos del map.
-	for _, producto := range catalogo {
+	for _, producto := range g.catalogo {
 		lista = append(lista, producto)
 	}
 
@@ -274,9 +282,9 @@ func ListarPlantas() []Producto {
 }
 
 // ActualizarPrecio modifica el precio de cualquier producto.
-func ActualizarPrecio(codigo string, precio int64) error {
+func (g *GestorPlantas) ActualizarPrecio(codigo string, precio int64) error {
 
-	producto, err := ConsultarPlanta(codigo)
+	producto, err := g.ConsultarPlanta(codigo)
 
 	if err != nil {
 		return err
@@ -287,15 +295,15 @@ func ActualizarPrecio(codigo string, precio int64) error {
 }
 
 // EliminarPlanta elimina un producto del catalogo.
-func EliminarPlanta(codigo string) error {
+func (g *GestorPlantas) EliminarPlanta(codigo string) error {
 
-	producto, err := ConsultarPlanta(codigo)
+	producto, err := g.ConsultarPlanta(codigo)
 
 	if err != nil {
 		return err
 	}
 
-	delete(catalogo, producto.Codigo())
+	delete(g.catalogo, producto.Codigo())
 
 	return nil
 }
@@ -347,8 +355,8 @@ func ValidarPrecio(precio float64) bool {
 // 6. CATALOGO INICIAL DE LA PILONERA
 // ==================================================
 
-// init se ejecuta automaticamente al iniciar el programa.
-func init() {
+// cargarCatalogoInicial registra los productos en este gestor.
+func (g *GestorPlantas) cargarCatalogoInicial() {
 
 	// Slice con las variedades reales de tomate.
 	variedades := []string{
@@ -382,7 +390,7 @@ func init() {
 		)
 
 		if err == nil {
-			RegistrarProducto(planta)
+			g.RegistrarProducto(planta)
 		}
 	}
 
@@ -395,7 +403,7 @@ func init() {
 	)
 
 	if err == nil {
-		RegistrarProducto(cebolla)
+		g.RegistrarProducto(cebolla)
 	}
 
 	// Portainjertos disponibles en la pilonera.
@@ -432,7 +440,7 @@ func init() {
 			)
 
 			if err == nil {
-				RegistrarProducto(injerto)
+				g.RegistrarProducto(injerto)
 			}
 
 			contador++
@@ -518,7 +526,7 @@ func ConvertirPrecio(texto string) (int64, error) {
 // ==================================================
 
 // GestionarPlantas presenta el menu del catalogo.
-func GestionarPlantas() {
+func (g *GestorPlantas) GestionarPlantas() {
 
 	lector := bufio.NewScanner(os.Stdin)
 
@@ -558,7 +566,7 @@ func GestionarPlantas() {
 
 			fmt.Println("\n===== PLANTAS FRANCAS =====")
 
-			for _, producto := range ListarPlantas() {
+			for _, producto := range g.ListarPlantas() {
 
 				// Comprueba el tipo concreto del producto.
 				if _, ok := producto.(*PlantaFranca); ok {
@@ -570,7 +578,7 @@ func GestionarPlantas() {
 
 			fmt.Println("\n===== PLANTAS INJERTADAS =====")
 
-			for _, producto := range ListarPlantas() {
+			for _, producto := range g.ListarPlantas() {
 
 				if _, ok := producto.(*PlantaInjertada); ok {
 					MostrarProducto(producto)
@@ -581,7 +589,7 @@ func GestionarPlantas() {
 
 			codigo := leer("Ingrese el codigo: ")
 
-			producto, err := ConsultarPlanta(codigo)
+			producto, err := g.ConsultarPlanta(codigo)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -638,7 +646,7 @@ func GestionarPlantas() {
 				continue
 			}
 
-			err = RegistrarProducto(producto)
+			err = g.RegistrarProducto(producto)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -659,7 +667,7 @@ func GestionarPlantas() {
 				continue
 			}
 
-			err = ActualizarPrecio(codigo, precio)
+			err = g.ActualizarPrecio(codigo, precio)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -671,7 +679,7 @@ func GestionarPlantas() {
 
 			codigo := leer("Ingrese el codigo: ")
 
-			err := EliminarPlanta(codigo)
+			err := g.EliminarPlanta(codigo)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -683,7 +691,7 @@ func GestionarPlantas() {
 
 			codigo := leer("Ingrese el codigo: ")
 
-			producto, err := ConsultarPlanta(codigo)
+			producto, err := g.ConsultarPlanta(codigo)
 
 			if err != nil {
 				fmt.Println("Error:", err)

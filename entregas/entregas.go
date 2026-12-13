@@ -25,12 +25,25 @@ type Entrega struct {
 }
 
 // Cada pedido puede tener varias entregas, almacenadas en un slice.
-var registroEntregas = make(map[int][]*Entrega)
-var ultimoNumero int
+// GestorEntregas encapsula el historial y la numeracion de entregas.
+type GestorEntregas struct {
+	pedidos    *pedidos.GestorPedidos
+	pagos      *pagos.GestorPagos
+	produccion *produccion.GestorProduccion
+	stock      *stock.GestorStock
+
+	registroEntregas map[int][]*Entrega
+	ultimoNumero     int
+}
+
+// NewGestorEntregas inicializa un historial independiente.
+func NewGestorEntregas(pedidos *pedidos.GestorPedidos, pagos *pagos.GestorPagos, produccion *produccion.GestorProduccion, stock *stock.GestorStock) *GestorEntregas {
+	return &GestorEntregas{pedidos: pedidos, pagos: pagos, produccion: produccion, stock: stock, registroEntregas: make(map[int][]*Entrega)}
+}
 
 // TotalesEntregados suma por separado las plantas contratadas y gratuitas.
-func TotalesEntregados(numero int) (cantidad, cortesia int) {
-	for _, e := range registroEntregas[numero] {
+func (g *GestorEntregas) TotalesEntregados(numero int) (cantidad, cortesia int) {
+	for _, e := range g.registroEntregas[numero] {
 		cantidad += e.cantidad
 		cortesia += e.cortesia
 	}
@@ -38,8 +51,8 @@ func TotalesEntregados(numero int) (cantidad, cortesia int) {
 }
 
 // disponibilidad recupera el pedido y calcula lo que aun puede entregarse.
-func disponibilidad(numero int) (*pedidos.Pedido, int, int, error) {
-	p, err := pedidos.ConsultarPedido(numero)
+func (g *GestorEntregas) disponibilidad(numero int) (*pedidos.Pedido, int, int, error) {
+	p, err := g.pedidos.ConsultarPedido(numero)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -48,22 +61,22 @@ func disponibilidad(numero int) (*pedidos.Pedido, int, int, error) {
 	}
 	// Los pedidos de stock no requieren una nueva siembra.
 	if p.Modalidad() == "Stock" {
-		entregadas, _ := TotalesEntregados(numero)
+		entregadas, _ := g.TotalesEntregados(numero)
 		pendientes := p.Cantidad() - entregadas
-		if pendientes <= 0 || stock.CantidadReservada(p.NumeroLote(), p.CodigoPedido()) != pendientes {
+		if pendientes <= 0 || g.stock.CantidadReservada(p.NumeroLote(), p.CodigoPedido()) != pendientes {
 			return nil, 0, 0, errors.New("reserva de stock inconsistente")
 		}
 		// La reserva contiene solo las plantas contratadas.
 		return p, pendientes, 0, nil
 	}
-	plan, err := produccion.ConsultarProduccion(numero)
+	plan, err := g.produccion.ConsultarProduccion(numero)
 	if err != nil {
 		return nil, 0, 0, err
 	}
 	if plan.Estado() != "Finalizada" || plan.PlantasReales() < p.Cantidad() {
 		return nil, 0, 0, errors.New("produccion no finalizada o insuficiente")
 	}
-	entregadas, gratis := TotalesEntregados(numero)
+	entregadas, gratis := g.TotalesEntregados(numero)
 	pendientes := p.Cantidad() - entregadas
 	// Reserva todas las plantas contratadas antes de asignar cortesia.
 	maximo := min(50-gratis, plan.ExcedenteReal()-gratis)
@@ -74,15 +87,15 @@ func disponibilidad(numero int) (*pedidos.Pedido, int, int, error) {
 }
 
 // NewEntrega valida los datos sin modificar el pedido ni consumir un codigo.
-func NewEntrega(numero, cantidad, cortesia int, receptor, observaciones string) (*Entrega, error) {
-	p, pendientes, maximo, err := disponibilidad(numero)
+func (g *GestorEntregas) NewEntrega(numero, cantidad, cortesia int, receptor, observaciones string) (*Entrega, error) {
+	p, pendientes, maximo, err := g.disponibilidad(numero)
 	if err != nil {
 		return nil, err
 	}
 	if cantidad <= 0 || cantidad > pendientes {
 		return nil, errors.New("cantidad fuera del limite pendiente")
 	}
-	saldo, err := pagos.SaldoPendiente(numero)
+	saldo, err := g.pagos.SaldoPendiente(numero)
 	if err != nil {
 		return nil, err
 	}
@@ -182,15 +195,15 @@ func (e Entrega) MostrarDetalle() {
 }
 
 // RegistrarEntrega valida nuevamente y exige autorizacion si existe deuda.
-func RegistrarEntrega(numero, cantidad, cortesia int, receptor, observaciones string, autorizarDeuda bool) (*Entrega, error) {
-	e, err := NewEntrega(numero, cantidad, cortesia, receptor, observaciones)
+func (g *GestorEntregas) RegistrarEntrega(numero, cantidad, cortesia int, receptor, observaciones string, autorizarDeuda bool) (*Entrega, error) {
+	e, err := g.NewEntrega(numero, cantidad, cortesia, receptor, observaciones)
 	if err != nil {
 		return nil, err
 	}
 	if e.saldo > 0 && !autorizarDeuda {
 		return nil, errors.New("entrega con deuda no autorizada")
 	}
-	p, err := pedidos.ConsultarPedido(numero)
+	p, err := g.pedidos.ConsultarPedido(numero)
 	if err != nil {
 		return nil, err
 	}
@@ -204,41 +217,41 @@ func RegistrarEntrega(numero, cantidad, cortesia int, receptor, observaciones st
 	}
 	// La reserva ya desconto las plantas del inventario.
 	if p.Modalidad() == "Stock" {
-		if err := stock.ConfirmarEntrega(p.NumeroLote(), cantidad, p.CodigoPedido()); err != nil {
+		if err := g.stock.ConfirmarEntrega(p.NumeroLote(), cantidad, p.CodigoPedido()); err != nil {
 			return nil, err
 		}
 	} else if e.pendientes == 0 {
 		// Al cerrar el pedido, los excedentes no entregados pasan a stock.
-		plan, err := produccion.ConsultarProduccion(numero)
+		plan, err := g.produccion.ConsultarProduccion(numero)
 		if err != nil {
 			return nil, err
 		}
-		_, gratis := TotalesEntregados(numero)
+		_, gratis := g.TotalesEntregados(numero)
 		sobrantes := plan.PlantasReales() - p.Cantidad() - gratis - cortesia
 		if sobrantes > 0 {
-			if _, err := stock.RegistrarIngreso(p.CodigoProducto(), p.Variedad(), p.Tipo(), p.Portainjerto(), sobrantes, "Disponible", p.CodigoPedido()+" - Excedente"); err != nil {
+			if _, err := g.stock.RegistrarIngreso(p.CodigoProducto(), p.Variedad(), p.Tipo(), p.Portainjerto(), sobrantes, "Disponible", p.CodigoPedido()+" - Excedente"); err != nil {
 				return nil, err
 			}
 		}
 	}
-	ultimoNumero++
-	e.numero = ultimoNumero
-	registroEntregas[numero] = append(registroEntregas[numero], e)
+	g.ultimoNumero++
+	e.numero = g.ultimoNumero
+	g.registroEntregas[numero] = append(g.registroEntregas[numero], e)
 	return e, nil
 }
 
 // ConsultarEntrega devuelve una copia del historial de un pedido.
-func ConsultarEntrega(numero int) ([]*Entrega, error) {
-	if _, err := pedidos.ConsultarPedido(numero); err != nil {
+func (g *GestorEntregas) ConsultarEntrega(numero int) ([]*Entrega, error) {
+	if _, err := g.pedidos.ConsultarPedido(numero); err != nil {
 		return nil, err
 	}
-	return append([]*Entrega(nil), registroEntregas[numero]...), nil
+	return append([]*Entrega(nil), g.registroEntregas[numero]...), nil
 }
 
 // ListarEntregas devuelve todas las entregas ordenadas por codigo.
-func ListarEntregas() []*Entrega {
+func (g *GestorEntregas) ListarEntregas() []*Entrega {
 	var lista []*Entrega
-	for _, grupo := range registroEntregas {
+	for _, grupo := range g.registroEntregas {
 		lista = append(lista, grupo...)
 	}
 	sort.Slice(lista, func(i, j int) bool { return lista[i].numero < lista[j].numero })
@@ -246,7 +259,7 @@ func ListarEntregas() []*Entrega {
 }
 
 // GestionarEntregas permite registrar retiros y consultar su historial.
-func GestionarEntregas() {
+func (g *GestorEntregas) GestionarEntregas() {
 	lector := bufio.NewScanner(os.Stdin)
 	leer := func(m string) string {
 		fmt.Print(m)
@@ -260,16 +273,16 @@ func GestionarEntregas() {
 		switch leer("Seleccione una opcion: ") {
 		case "1":
 			encontrados := false
-			for _, p := range pedidos.ListarPedidos() {
+			for _, p := range g.pedidos.ListarPedidos() {
 				if p.Estado() != "Listo para entrega" && p.Estado() != "Entregado parcialmente" {
 					continue
 				}
-				_, pendientes, maximo, err := disponibilidad(p.Numero())
+				_, pendientes, maximo, err := g.disponibilidad(p.Numero())
 				if err != nil {
 					fmt.Println("Error:", err)
 					continue
 				}
-				saldo, err := pagos.SaldoPendiente(p.Numero())
+				saldo, err := g.pagos.SaldoPendiente(p.Numero())
 				if err != nil {
 					fmt.Println("Error:", err)
 					continue
@@ -286,7 +299,7 @@ func GestionarEntregas() {
 				fmt.Println("Error:", err)
 				continue
 			}
-			p, pendientes, maximo, err := disponibilidad(numero)
+			p, pendientes, maximo, err := g.disponibilidad(numero)
 			if err != nil {
 				fmt.Println("Error:", err)
 				continue
@@ -308,7 +321,7 @@ func GestionarEntregas() {
 				receptor = p.Cliente()
 			}
 			obs := leer("Observaciones (opcional): ")
-			previa, err := NewEntrega(numero, cantidad, cortesia, receptor, obs)
+			previa, err := g.NewEntrega(numero, cantidad, cortesia, receptor, obs)
 			if err != nil {
 				fmt.Println("Error:", err)
 				continue
@@ -327,7 +340,7 @@ func GestionarEntregas() {
 				fmt.Println("Operacion no realizada.")
 				continue
 			}
-			e, err := RegistrarEntrega(numero, cantidad, cortesia, receptor, obs, autorizar)
+			e, err := g.RegistrarEntrega(numero, cantidad, cortesia, receptor, obs, autorizar)
 			if err != nil {
 				fmt.Println("Error:", err)
 				continue
@@ -340,7 +353,7 @@ func GestionarEntregas() {
 				fmt.Println("Error:", err)
 				continue
 			}
-			lista, err := ConsultarEntrega(numero)
+			lista, err := g.ConsultarEntrega(numero)
 			if err != nil {
 				fmt.Println("Error:", err)
 				continue
@@ -351,13 +364,13 @@ func GestionarEntregas() {
 			for _, e := range lista {
 				e.MostrarDetalle()
 			}
-			cantidad, cortesia := TotalesEntregados(numero)
+			cantidad, cortesia := g.TotalesEntregados(numero)
 			fmt.Println("Total contratado retirado:", cantidad, "| Cortesia acumulada:", cortesia)
-			if err := pagos.MostrarEstadoCuenta(numero); err != nil {
+			if err := g.pagos.MostrarEstadoCuenta(numero); err != nil {
 				fmt.Println("Error:", err)
 			}
 		case "4":
-			lista := ListarEntregas()
+			lista := g.ListarEntregas()
 			if len(lista) == 0 {
 				fmt.Println("No existen entregas registradas.")
 			}
@@ -372,25 +385,22 @@ func GestionarEntregas() {
 	}
 }
 
-// init conecta la cancelacion con los modulos dependientes sin ciclos de importacion.
-func init() { pedidos.ConfigurarCancelacion(cancelarInventario) }
-
-// cancelarInventario conserva las entregas realizadas y libera solo las pendientes.
-func cancelarInventario(p *pedidos.Pedido) (int, error) {
-	entregadas, gratis := TotalesEntregados(p.Numero())
+// CancelarInventario conserva las entregas realizadas y libera solo las pendientes.
+func (g *GestorEntregas) CancelarInventario(p *pedidos.Pedido) (int, error) {
+	entregadas, gratis := g.TotalesEntregados(p.Numero())
 	if entregadas < 0 || entregadas >= p.Cantidad() {
 		return 0, errors.New("cantidad entregada incompatible con cancelacion")
 	}
 	if p.Modalidad() == "Stock" {
 		pendientes := p.Cantidad() - entregadas
-		if stock.CantidadReservada(p.NumeroLote(), p.CodigoPedido()) != pendientes {
+		if g.stock.CantidadReservada(p.NumeroLote(), p.CodigoPedido()) != pendientes {
 			return 0, errors.New("reserva inconsistente")
 		}
-		if err := stock.LiberarReserva(p.NumeroLote(), pendientes, p.CodigoPedido()); err != nil {
+		if err := g.stock.LiberarReserva(p.NumeroLote(), pendientes, p.CodigoPedido()); err != nil {
 			return 0, err
 		}
 	} else if p.Estado() == "Listo para entrega" || p.Estado() == "Entregado parcialmente" {
-		plan, err := produccion.ConsultarProduccion(p.Numero())
+		plan, err := g.produccion.ConsultarProduccion(p.Numero())
 		if err != nil {
 			return 0, err
 		}
@@ -402,7 +412,7 @@ func cancelarInventario(p *pedidos.Pedido) (int, error) {
 			return 0, errors.New("inventario inconsistente")
 		}
 		if sobrantes > 0 {
-			if _, err := stock.RegistrarIngreso(p.CodigoProducto(), p.Variedad(), p.Tipo(), p.Portainjerto(), sobrantes, "Disponible", p.CodigoPedido()+" - Cancelacion"); err != nil {
+			if _, err := g.stock.RegistrarIngreso(p.CodigoProducto(), p.Variedad(), p.Tipo(), p.Portainjerto(), sobrantes, "Disponible", p.CodigoPedido()+" - Cancelacion"); err != nil {
 				return 0, err
 			}
 		}

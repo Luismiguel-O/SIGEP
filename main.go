@@ -2,14 +2,7 @@ package main
 
 import (
 	"fmt"
-
-	"sigep/clientes"
-	"sigep/entregas"
-	"sigep/pagos"
-	"sigep/pedidos"
-	"sigep/plantas"
-	"sigep/produccion"
-	"sigep/stock"
+	"sigep/sistema"
 )
 
 // =====================================================
@@ -47,11 +40,11 @@ func MostrarResumenes(elementos []Resumible) {
 
 // GenerarReporteGeneral integra la informacion comercial,
 // financiera y de inventario de los diferentes paquetes.
-func GenerarReporteGeneral() {
+func GenerarReporteGeneral(s *sistema.SistemaSIGEP) {
 
-	listaClientes := clientes.ListarClientes()
-	listaPedidos := pedidos.ListarPedidos()
-	listaStock := stock.ListarStock()
+	listaClientes := s.Clientes.ListarClientes()
+	listaPedidos := s.Pedidos.ListarPedidos()
+	listaStock := s.Stock.ListarStock()
 
 	// Slice polimorfico que almacena diferentes
 	// estructuras mediante una interfaz comun.
@@ -114,10 +107,10 @@ func GenerarReporteGeneral() {
 		totalOriginal += pedido.TotalMilesimas()
 		totalExigible += pedido.ImporteExigible()
 
-		totalAbonado += pagos.TotalAbonado(pedido.Numero())
-		totalDevuelto += pagos.TotalDevuelto(pedido.Numero())
+		totalAbonado += s.Pagos.TotalAbonado(pedido.Numero())
+		totalDevuelto += s.Pagos.TotalDevuelto(pedido.Numero())
 
-		saldo, err := pagos.SaldoPendiente(pedido.Numero())
+		saldo, err := s.Pagos.SaldoPendiente(pedido.Numero())
 
 		if err != nil {
 			fmt.Println("Error al consultar saldo:", err)
@@ -126,7 +119,7 @@ func GenerarReporteGeneral() {
 
 		totalPendiente += saldo
 
-		devolucion, err := pagos.DevolucionPendiente(
+		devolucion, err := s.Pagos.DevolucionPendiente(
 			pedido.Numero(),
 		)
 
@@ -138,7 +131,7 @@ func GenerarReporteGeneral() {
 		devolucionesPendientes += devolucion
 
 		// Recuperamos el historial de pagos del pedido.
-		listaPagos, err := pagos.ListarPagos(pedido.Numero())
+		listaPagos, err := s.Pagos.ListarPagos(pedido.Numero())
 
 		if err != nil {
 			fmt.Println("Error al consultar pagos:", err)
@@ -187,7 +180,7 @@ func GenerarReporteGeneral() {
 	fmt.Println("Pedidos parcialmente entregados:", pedidosParciales)
 	fmt.Println("Pedidos cancelados totalmente:", pedidosCancelados)
 	fmt.Println("Pedidos con saldo cancelado:", pedidosCanceladosParcialmente)
-	fmt.Println("Entregas realizadas:", len(entregas.ListarEntregas()))
+	fmt.Println("Entregas realizadas:", len(s.Entregas.ListarEntregas()))
 	fmt.Println("Abonos registrados:", totalPagos)
 
 	fmt.Println("\n----- RESUMEN FINANCIERO -----")
@@ -257,6 +250,7 @@ func GenerarReporteGeneral() {
 // Cada opcion invoca las funcionalidades de un paquete
 // independiente, manteniendo una arquitectura modular.
 func main() {
+	s := sistema.New()
 
 	for {
 
@@ -287,28 +281,28 @@ func main() {
 		switch opcion {
 
 		case 1:
-			clientes.GestionarClientes()
+			s.Clientes.GestionarClientes()
 
 		case 2:
-			plantas.GestionarPlantas()
+			s.Plantas.GestionarPlantas()
 
 		case 3:
-			pedidos.GestionarPedidos()
+			s.Pedidos.GestionarPedidos()
 
 		case 4:
-			produccion.GestionarProduccion()
+			s.Produccion.GestionarProduccion()
 
 		case 5:
-			pagos.GestionarPagos()
+			s.Pagos.GestionarPagos()
 
 		case 6:
-			entregas.GestionarEntregas()
+			s.Entregas.GestionarEntregas()
 
 		case 7:
-			GenerarReporteGeneral()
+			GenerarReporteGeneral(s)
 
 		case 8:
-			stock.GestionarStock()
+			s.Stock.GestionarStock()
 
 		case 0:
 

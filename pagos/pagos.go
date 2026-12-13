@@ -39,10 +39,21 @@ type Pago struct {
 // Cada pedido puede tener varios pagos.
 // El map identifica el pedido y el slice almacena
 // todos los abonos asociados.
-var registroPagos = make(map[int][]*Pago)
+// GestorPagos encapsula los movimientos financieros y su numeracion.
+type GestorPagos struct {
+	pedidos *pedidos.GestorPedidos
+
+	registroPagos        map[int][]*Pago
+	registroDevoluciones map[int][]Devolucion
+	ultimoNumeroPago     int
+}
+
+// NewGestorPagos crea registros financieros independientes.
+func NewGestorPagos(pedidos *pedidos.GestorPedidos) *GestorPagos {
+	return &GestorPagos{pedidos: pedidos, registroPagos: make(map[int][]*Pago), registroDevoluciones: make(map[int][]Devolucion)}
+}
 
 // Contador para generar numeros automaticos de pago.
-var ultimoNumeroPago int
 
 // ==================================================
 // 3. CONSTRUCTOR
@@ -51,7 +62,7 @@ var ultimoNumeroPago int
 // NewPago crea un pago y valida sus datos.
 // El monto se almacena en milesimas de dolar para
 // evitar errores de precision con numeros decimales.
-func NewPago(
+func (g *GestorPagos) NewPago(
 	numeroPedido int,
 	monto int64,
 	formaPago string,
@@ -60,7 +71,7 @@ func NewPago(
 ) (*Pago, error) {
 
 	// Comprueba que el pedido exista.
-	_, err := pedidos.ConsultarPedido(numeroPedido)
+	_, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return nil, err
@@ -69,7 +80,7 @@ func NewPago(
 	// No permite registrar pagos de pedidos cancelados.
 
 	// Calcula el saldo real utilizando los pagos anteriores.
-	saldo, err := SaldoPendiente(numeroPedido)
+	saldo, err := g.SaldoPendiente(numeroPedido)
 
 	if err != nil {
 		return nil, err
@@ -239,12 +250,12 @@ func (p Pago) MostrarDetalle() {
 
 // TotalAbonado suma todos los pagos de un pedido.
 // Utiliza numeros enteros para mantener la precision.
-func TotalAbonado(numeroPedido int) int64 {
+func (g *GestorPagos) TotalAbonado(numeroPedido int) int64 {
 
 	var total int64
 
 	// Recorre el slice de pagos del pedido.
-	for _, pago := range registroPagos[numeroPedido] {
+	for _, pago := range g.registroPagos[numeroPedido] {
 		total += pago.MontoMilesimas()
 	}
 
@@ -259,31 +270,31 @@ type Devolucion struct {
 	fecha        time.Time
 }
 
-var registroDevoluciones = make(map[int][]Devolucion)
-
 // TotalDevuelto suma las devoluciones efectuadas.
-func TotalDevuelto(numero int) int64 {
+func (g *GestorPagos) TotalDevuelto(numero int) int64 {
 	var total int64
-	for _, d := range registroDevoluciones[numero] {
+	for _, d := range g.registroDevoluciones[numero] {
 		total += d.monto
 	}
 	return total
 }
 
 // TotalNeto conserva los abonos originales y descuenta las devoluciones.
-func TotalNeto(numero int) int64 { return TotalAbonado(numero) - TotalDevuelto(numero) }
+func (g *GestorPagos) TotalNeto(numero int) int64 {
+	return g.TotalAbonado(numero) - g.TotalDevuelto(numero)
+}
 
 // importeExigible devuelve el valor vigente. La cancelacion parcial
 // se integrara posteriormente mediante el valor actualizado del pedido.
 func importeExigible(p *pedidos.Pedido) int64 { return p.ImporteExigible() }
 
 // DevolucionPendiente calcula el exceso de dinero recibido.
-func DevolucionPendiente(numero int) (int64, error) {
-	p, err := pedidos.ConsultarPedido(numero)
+func (g *GestorPagos) DevolucionPendiente(numero int) (int64, error) {
+	p, err := g.pedidos.ConsultarPedido(numero)
 	if err != nil {
 		return 0, err
 	}
-	exceso := TotalNeto(numero) - importeExigible(p)
+	exceso := g.TotalNeto(numero) - importeExigible(p)
 	if exceso < 0 {
 		exceso = 0
 	}
@@ -291,8 +302,8 @@ func DevolucionPendiente(numero int) (int64, error) {
 }
 
 // RegistrarDevolucion registra una devolucion ya realizada, no una transferencia.
-func RegistrarDevolucion(numero int, monto int64, referencia string) error {
-	pendiente, err := DevolucionPendiente(numero)
+func (g *GestorPagos) RegistrarDevolucion(numero int, monto int64, referencia string) error {
+	pendiente, err := g.DevolucionPendiente(numero)
 	if err != nil {
 		return err
 	}
@@ -303,21 +314,21 @@ func RegistrarDevolucion(numero int, monto int64, referencia string) error {
 	if referencia == "" {
 		return errors.New("indique la referencia de la devolucion")
 	}
-	registroDevoluciones[numero] = append(registroDevoluciones[numero], Devolucion{numero, monto, referencia, time.Now()})
+	g.registroDevoluciones[numero] = append(g.registroDevoluciones[numero], Devolucion{numero, monto, referencia, time.Now()})
 	return nil
 }
 
 // MostrarDevoluciones presenta los movimientos sin borrar los abonos.
-func MostrarDevoluciones(numero int) {
-	for _, d := range registroDevoluciones[numero] {
+func (g *GestorPagos) MostrarDevoluciones(numero int) {
+	for _, d := range g.registroDevoluciones[numero] {
 		fmt.Printf("Devolucion: $%.3f | %s | %s\n", float64(d.monto)/1000, d.referencia, d.fecha.Format("02-01-2006"))
 	}
 }
 
 // SaldoPendiente calcula el valor que falta por pagar.
-func SaldoPendiente(numeroPedido int) (int64, error) {
+func (g *GestorPagos) SaldoPendiente(numeroPedido int) (int64, error) {
 
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
+	pedido, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return 0, err
@@ -327,7 +338,7 @@ func SaldoPendiente(numeroPedido int) (int64, error) {
 	total := importeExigible(pedido)
 
 	// Recupera automaticamente todos los abonos.
-	abonos := TotalNeto(numeroPedido)
+	abonos := g.TotalNeto(numeroPedido)
 
 	if abonos > total {
 		return 0, nil
@@ -337,16 +348,16 @@ func SaldoPendiente(numeroPedido int) (int64, error) {
 }
 
 // EstadoPago devuelve el estado financiero del pedido.
-func EstadoPago(numeroPedido int) (string, error) {
+func (g *GestorPagos) EstadoPago(numeroPedido int) (string, error) {
 
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
+	pedido, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return "", err
 	}
 
 	total := importeExigible(pedido)
-	abonos := TotalNeto(numeroPedido)
+	abonos := g.TotalNeto(numeroPedido)
 
 	if abonos > total {
 		return "Devolucion pendiente", nil
@@ -370,9 +381,9 @@ func EstadoPago(numeroPedido int) (string, error) {
 // EstaPagado comprueba si el pedido esta cancelado
 // economicamente, es decir, si no tiene saldo pendiente.
 // Esta funcion sera utilizada en el modulo entregas.
-func EstaPagado(numeroPedido int) bool {
+func (g *GestorPagos) EstaPagado(numeroPedido int) bool {
 
-	estado, err := EstadoPago(numeroPedido)
+	estado, err := g.EstadoPago(numeroPedido)
 
 	return err == nil && estado == "Pagado completamente"
 }
@@ -382,7 +393,7 @@ func EstaPagado(numeroPedido int) bool {
 // ==================================================
 
 // RegistrarAbono valida, numera y almacena un pago.
-func RegistrarAbono(
+func (g *GestorPagos) RegistrarAbono(
 	numeroPedido int,
 	monto int64,
 	formaPago string,
@@ -391,7 +402,7 @@ func RegistrarAbono(
 ) (*Pago, error) {
 
 	// Primero valida toda la informacion.
-	pago, err := NewPago(
+	pago, err := g.NewPago(
 		numeroPedido,
 		monto,
 		formaPago,
@@ -404,13 +415,13 @@ func RegistrarAbono(
 	}
 
 	// Genera el numero solo si el pago es valido.
-	ultimoNumeroPago++
+	g.ultimoNumeroPago++
 
-	pago.numero = ultimoNumeroPago
+	pago.numero = g.ultimoNumeroPago
 
 	// Agrega el pago al historial del pedido.
-	registroPagos[numeroPedido] = append(
-		registroPagos[numeroPedido],
+	g.registroPagos[numeroPedido] = append(
+		g.registroPagos[numeroPedido],
 		pago,
 	)
 
@@ -418,10 +429,10 @@ func RegistrarAbono(
 }
 
 // ListarPagos devuelve los abonos asociados a un pedido.
-func ListarPagos(numeroPedido int) ([]*Pago, error) {
+func (g *GestorPagos) ListarPagos(numeroPedido int) ([]*Pago, error) {
 
 	// Comprueba que el pedido exista.
-	if _, err := pedidos.ConsultarPedido(numeroPedido); err != nil {
+	if _, err := g.pedidos.ConsultarPedido(numeroPedido); err != nil {
 		return nil, err
 	}
 
@@ -429,16 +440,16 @@ func ListarPagos(numeroPedido int) ([]*Pago, error) {
 	// la estructura del registro original.
 	lista := append(
 		[]*Pago(nil),
-		registroPagos[numeroPedido]...,
+		g.registroPagos[numeroPedido]...,
 	)
 
 	return lista, nil
 }
 
 // ConsultarPago busca un pago por su numero unico.
-func ConsultarPago(numeroPago int) (*Pago, error) {
+func (g *GestorPagos) ConsultarPago(numeroPago int) (*Pago, error) {
 
-	for _, lista := range registroPagos {
+	for _, lista := range g.registroPagos {
 
 		for _, pago := range lista {
 
@@ -452,21 +463,21 @@ func ConsultarPago(numeroPago int) (*Pago, error) {
 }
 
 // MostrarEstadoCuenta presenta el resumen financiero.
-func MostrarEstadoCuenta(numeroPedido int) error {
+func (g *GestorPagos) MostrarEstadoCuenta(numeroPedido int) error {
 
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
-
-	if err != nil {
-		return err
-	}
-
-	saldo, err := SaldoPendiente(numeroPedido)
+	pedido, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return err
 	}
 
-	estado, err := EstadoPago(numeroPedido)
+	saldo, err := g.SaldoPendiente(numeroPedido)
+
+	if err != nil {
+		return err
+	}
+
+	estado, err := g.EstadoPago(numeroPedido)
 
 	if err != nil {
 		return err
@@ -494,7 +505,7 @@ func MostrarEstadoCuenta(numeroPedido int) error {
 
 	fmt.Printf(
 		"Total abonado: $%.3f\n",
-		float64(TotalAbonado(numeroPedido))/1000,
+		float64(g.TotalAbonado(numeroPedido))/1000,
 	)
 
 	fmt.Printf(
@@ -502,10 +513,10 @@ func MostrarEstadoCuenta(numeroPedido int) error {
 		float64(saldo)/1000,
 	)
 
-	fmt.Printf("Total devuelto: $%.3f\n", float64(TotalDevuelto(numeroPedido))/1000)
-	pendiente, _ := DevolucionPendiente(numeroPedido)
+	fmt.Printf("Total devuelto: $%.3f\n", float64(g.TotalDevuelto(numeroPedido))/1000)
+	pendiente, _ := g.DevolucionPendiente(numeroPedido)
 	fmt.Printf("Devolucion pendiente: $%.3f\n", float64(pendiente)/1000)
-	MostrarDevoluciones(numeroPedido)
+	g.MostrarDevoluciones(numeroPedido)
 	fmt.Println("Estado financiero:", estado)
 	fmt.Println("Estado del pedido:", pedido.EstadoVisible())
 
@@ -570,7 +581,7 @@ func ConsultarEstadoPago(total, abonos float64) string {
 // ==================================================
 
 // GestionarPagos permite registrar y consultar abonos.
-func GestionarPagos() {
+func (g *GestorPagos) GestionarPagos() {
 
 	lector := bufio.NewScanner(os.Stdin)
 
@@ -620,7 +631,7 @@ func GestionarPagos() {
 				continue
 			}
 
-			pedido, err := pedidos.ConsultarPedido(numero)
+			pedido, err := g.pedidos.ConsultarPedido(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -630,12 +641,12 @@ func GestionarPagos() {
 			_ = pedido
 
 			// Muestra los datos financieros actuales.
-			if err := MostrarEstadoCuenta(numero); err != nil {
+			if err := g.MostrarEstadoCuenta(numero); err != nil {
 				fmt.Println("Error:", err)
 				continue
 			}
 
-			saldo, err := SaldoPendiente(numero)
+			saldo, err := g.SaldoPendiente(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -736,7 +747,7 @@ func GestionarPagos() {
 			}
 
 			// Registra el abono y genera su numero.
-			pago, err := RegistrarAbono(
+			pago, err := g.RegistrarAbono(
 				numero,
 				monto,
 				formaPago,
@@ -753,7 +764,7 @@ func GestionarPagos() {
 
 			pago.MostrarDetalle()
 
-			if err := MostrarEstadoCuenta(numero); err != nil {
+			if err := g.MostrarEstadoCuenta(numero); err != nil {
 				fmt.Println("Error:", err)
 			}
 
@@ -772,7 +783,7 @@ func GestionarPagos() {
 				continue
 			}
 
-			if err := MostrarEstadoCuenta(numero); err != nil {
+			if err := g.MostrarEstadoCuenta(numero); err != nil {
 				fmt.Println("Error:", err)
 			}
 
@@ -791,7 +802,7 @@ func GestionarPagos() {
 				continue
 			}
 
-			lista, err := ListarPagos(numero)
+			lista, err := g.ListarPagos(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -809,7 +820,7 @@ func GestionarPagos() {
 				fmt.Println(pago.Resumen())
 			}
 
-			if err := MostrarEstadoCuenta(numero); err != nil {
+			if err := g.MostrarEstadoCuenta(numero); err != nil {
 				fmt.Println("Error:", err)
 			}
 
@@ -825,9 +836,9 @@ func GestionarPagos() {
 
 			var totalPendiente float64
 
-			for _, pedido := range pedidos.ListarPedidos() {
+			for _, pedido := range g.pedidos.ListarPedidos() {
 
-				saldo, err := SaldoPendiente(
+				saldo, err := g.SaldoPendiente(
 					pedido.Numero(),
 				)
 
@@ -872,9 +883,9 @@ func GestionarPagos() {
 
 			encontrados := false
 
-			for _, pedido := range pedidos.ListarPedidos() {
+			for _, pedido := range g.pedidos.ListarPedidos() {
 
-				if EstaPagado(pedido.Numero()) {
+				if g.EstaPagado(pedido.Numero()) {
 
 					fmt.Println(pedido.Resumen())
 
@@ -892,7 +903,7 @@ func GestionarPagos() {
 				fmt.Println("Error:", err)
 				continue
 			}
-			pendiente, err := DevolucionPendiente(numero)
+			pendiente, err := g.DevolucionPendiente(numero)
 			if err != nil {
 				fmt.Println("Error:", err)
 				continue
@@ -910,7 +921,7 @@ func GestionarPagos() {
 			if !strings.EqualFold(leer("Confirmar devolucion realizada (S/N): "), "S") {
 				continue
 			}
-			if err := RegistrarDevolucion(numero, monto, referencia); err != nil {
+			if err := g.RegistrarDevolucion(numero, monto, referencia); err != nil {
 				fmt.Println("Error:", err)
 			} else {
 				fmt.Println("Devolucion registrada correctamente.")

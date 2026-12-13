@@ -177,7 +177,18 @@ type Produccion struct {
 }
 
 // El map permite almacenar un plan por cada pedido.
-var registroProduccion = make(map[int]*Produccion)
+// GestorProduccion encapsula los planes de producción por pedido.
+type GestorProduccion struct {
+	pedidos *pedidos.GestorPedidos
+	stock   *stock.GestorStock
+
+	registroProduccion map[int]*Produccion
+}
+
+// NewGestorProduccion inicializa un registro independiente de planes.
+func NewGestorProduccion(pedidos *pedidos.GestorPedidos, stock *stock.GestorStock) *GestorProduccion {
+	return &GestorProduccion{pedidos: pedidos, stock: stock, registroProduccion: make(map[int]*Produccion)}
+}
 
 // ==================================================
 // 3. FUNCIONES DE CALCULO
@@ -276,7 +287,7 @@ func CalcularPlantasGerminadas(
 
 // NewProduccion crea un plan asociado a un pedido.
 // Para injertos calcula por separado ambos lotes.
-func NewProduccion(
+func (g *GestorProduccion) NewProduccion(
 	numeroPedido int,
 	capacidadVariedad int,
 	germinacionVariedad float64,
@@ -286,7 +297,7 @@ func NewProduccion(
 ) (*Produccion, error) {
 
 	// Recupera automaticamente los datos del pedido.
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
+	pedido, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return nil, err
@@ -572,7 +583,7 @@ func (p Produccion) MostrarDetalle() {
 
 // RegistrarProduccion almacena el plan y actualiza
 // automaticamente el estado del pedido.
-func RegistrarProduccion(
+func (g *GestorProduccion) RegistrarProduccion(
 	numeroPedido int,
 	capacidadVariedad int,
 	germinacionVariedad float64,
@@ -582,11 +593,11 @@ func RegistrarProduccion(
 ) (*Produccion, error) {
 
 	// Evita duplicar planes para el mismo pedido.
-	if _, existe := registroProduccion[numeroPedido]; existe {
+	if _, existe := g.registroProduccion[numeroPedido]; existe {
 		return nil, errors.New("el pedido ya tiene un plan de produccion")
 	}
 
-	produccion, err := NewProduccion(
+	produccion, err := g.NewProduccion(
 		numeroPedido,
 		capacidadVariedad,
 		germinacionVariedad,
@@ -599,7 +610,7 @@ func RegistrarProduccion(
 		return nil, err
 	}
 
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
+	pedido, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return nil, err
@@ -610,15 +621,15 @@ func RegistrarProduccion(
 		return nil, err
 	}
 
-	registroProduccion[numeroPedido] = produccion
+	g.registroProduccion[numeroPedido] = produccion
 
 	return produccion, nil
 }
 
 // ConsultarProduccion busca el plan de un pedido.
-func ConsultarProduccion(numeroPedido int) (*Produccion, error) {
+func (g *GestorProduccion) ConsultarProduccion(numeroPedido int) (*Produccion, error) {
 
-	produccion, existe := registroProduccion[numeroPedido]
+	produccion, existe := g.registroProduccion[numeroPedido]
 
 	if !existe {
 		return nil, errors.New("produccion no encontrada")
@@ -628,11 +639,11 @@ func ConsultarProduccion(numeroPedido int) (*Produccion, error) {
 }
 
 // ListarProducciones devuelve un slice ordenado.
-func ListarProducciones() []*Produccion {
+func (g *GestorProduccion) ListarProducciones() []*Produccion {
 
-	lista := make([]*Produccion, 0, len(registroProduccion))
+	lista := make([]*Produccion, 0, len(g.registroProduccion))
 
-	for _, produccion := range registroProduccion {
+	for _, produccion := range g.registroProduccion {
 		lista = append(lista, produccion)
 	}
 
@@ -647,19 +658,19 @@ func ListarProducciones() []*Produccion {
 
 // RegistrarResultado registra las plantas obtenidas.
 // Si la cantidad es suficiente, finaliza la produccion.
-func RegistrarResultado(
+func (g *GestorProduccion) RegistrarResultado(
 	numeroPedido int,
 	cantidadReal int,
 	observaciones string,
 ) error {
 
-	produccion, err := ConsultarProduccion(numeroPedido)
+	produccion, err := g.ConsultarProduccion(numeroPedido)
 
 	if err != nil {
 		return err
 	}
 
-	pedido, err := pedidos.ConsultarPedido(numeroPedido)
+	pedido, err := g.pedidos.ConsultarPedido(numeroPedido)
 
 	if err != nil {
 		return err
@@ -686,7 +697,7 @@ func RegistrarResultado(
 	// compromiso de entrega. La finalizacion evita ingresos duplicados.
 	if pedido.Estado() == "Cancelado" {
 		if cantidadReal > 0 {
-			_, err := stock.RegistrarIngreso(pedido.CodigoProducto(), pedido.Variedad(), pedido.Tipo(), pedido.Portainjerto(), cantidadReal, "Disponible", pedido.CodigoPedido()+" - Produccion cancelada")
+			_, err := g.stock.RegistrarIngreso(pedido.CodigoProducto(), pedido.Variedad(), pedido.Tipo(), pedido.Portainjerto(), cantidadReal, "Disponible", pedido.CodigoPedido()+" - Produccion cancelada")
 			if err != nil {
 				return err
 			}
@@ -720,7 +731,7 @@ func RegistrarResultado(
 
 // GestionarProduccion permite planificar y registrar
 // los resultados productivos de los pedidos.
-func GestionarProduccion() {
+func (g *GestorProduccion) GestionarProduccion() {
 
 	lector := bufio.NewScanner(os.Stdin)
 
@@ -785,7 +796,7 @@ func GestionarProduccion() {
 
 			encontrados := false
 
-			for _, pedido := range pedidos.ListarPedidos() {
+			for _, pedido := range g.pedidos.ListarPedidos() {
 
 				if pedido.Estado() == "Pendiente" && pedido.Modalidad() != "Stock" {
 
@@ -809,7 +820,7 @@ func GestionarProduccion() {
 				continue
 			}
 
-			pedido, err := pedidos.ConsultarPedido(numero)
+			pedido, err := g.pedidos.ConsultarPedido(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -888,7 +899,7 @@ func GestionarProduccion() {
 			}
 
 			// Genera una vista previa antes de registrar.
-			vistaPrevia, err := NewProduccion(
+			vistaPrevia, err := g.NewProduccion(
 				numero,
 				capacidadVariedad,
 				germinacionVariedad,
@@ -913,7 +924,7 @@ func GestionarProduccion() {
 				continue
 			}
 
-			_, err = RegistrarProduccion(
+			_, err = g.RegistrarProduccion(
 				numero,
 				capacidadVariedad,
 				germinacionVariedad,
@@ -941,7 +952,7 @@ func GestionarProduccion() {
 				continue
 			}
 
-			produccion, err := ConsultarProduccion(numero)
+			produccion, err := g.ConsultarProduccion(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -951,7 +962,7 @@ func GestionarProduccion() {
 
 		case "4":
 
-			lista := ListarProducciones()
+			lista := g.ListarProducciones()
 
 			if len(lista) == 0 {
 				fmt.Println("No existen producciones registradas.")
@@ -975,7 +986,7 @@ func GestionarProduccion() {
 				continue
 			}
 
-			produccion, err := ConsultarProduccion(numero)
+			produccion, err := g.ConsultarProduccion(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -1004,7 +1015,7 @@ func GestionarProduccion() {
 				continue
 			}
 
-			err = RegistrarResultado(
+			err = g.RegistrarResultado(
 				numero,
 				cantidadReal,
 				observaciones,
@@ -1020,7 +1031,7 @@ func GestionarProduccion() {
 			if produccion.Estado() == "Finalizada" {
 
 				fmt.Println("Produccion finalizada.")
-				pedidoActual, err := pedidos.ConsultarPedido(numero)
+				pedidoActual, err := g.pedidos.ConsultarPedido(numero)
 				if err == nil && pedidoActual.Estado() == "Cancelado" {
 					fmt.Println("Produccion destinada al stock comercial.")
 				} else {

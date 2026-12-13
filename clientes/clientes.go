@@ -26,19 +26,22 @@ type Cliente struct {
 // 2. ALMACENAMIENTO EN MEMORIA
 // ==================================================
 
-// registroClientes almacena clientes utilizando su cédula
-// como clave única para facilitar las búsquedas.
-// El puntero permite modificar el cliente almacenado.
-var registroClientes = make(map[string]*Cliente)
+// GestorClientes encapsula el registro y la validación de eliminación.
+type GestorClientes struct {
+	registroClientes     map[string]*Cliente
+	validadorEliminacion func(string) bool
+}
 
-// validadorEliminacion consulta los pedidos sin importar ese paquete,
-// evitando una dependencia circular entre clientes y pedidos.
-var validadorEliminacion func(string) bool
+// NewGestorClientes crea un registro independiente en memoria.
+func NewGestorClientes() *GestorClientes {
+	return &GestorClientes{registroClientes: make(map[string]*Cliente)}
+}
 
-// ConfigurarValidadorEliminacion recibe una funcion que indica si
-// el cliente tiene pedidos asociados, incluso pedidos cerrados.
-func ConfigurarValidadorEliminacion(tienePedidos func(string) bool) {
-	validadorEliminacion = tienePedidos
+// gestorPredeterminado mantiene temporalmente la compatibilidad con AA2.
+
+// ConfigurarValidadorEliminacion configura la consulta de pedidos asociados.
+func (g *GestorClientes) ConfigurarValidadorEliminacion(tienePedidos func(string) bool) {
+	g.validadorEliminacion = tienePedidos
 }
 
 // ==================================================
@@ -165,7 +168,7 @@ func (c Cliente) Resumen() string {
 // ==================================================
 
 // RegistrarCliente crea y almacena un nuevo cliente.
-func RegistrarCliente(nombre, cedula, telefono string) error {
+func (g *GestorClientes) RegistrarCliente(nombre, cedula, telefono string) error {
 
 	// Crea el cliente mediante el constructor.
 	cliente, err := NewCliente(nombre, cedula, telefono)
@@ -176,21 +179,21 @@ func RegistrarCliente(nombre, cedula, telefono string) error {
 	}
 
 	// Evita registrar dos clientes con la misma cédula.
-	if _, existe := registroClientes[cliente.Cedula()]; existe {
+	if _, existe := g.registroClientes[cliente.Cedula()]; existe {
 		return errors.New("ya existe un cliente con esa cedula")
 	}
 
 	// Guarda el cliente en el map.
-	registroClientes[cliente.Cedula()] = cliente
+	g.registroClientes[cliente.Cedula()] = cliente
 
 	return nil
 }
 
 // ConsultarCliente busca un cliente por su cédula.
-func ConsultarCliente(cedula string) (*Cliente, error) {
+func (g *GestorClientes) ConsultarCliente(cedula string) (*Cliente, error) {
 
 	// Busca la cédula dentro del map.
-	cliente, existe := registroClientes[strings.TrimSpace(cedula)]
+	cliente, existe := g.registroClientes[strings.TrimSpace(cedula)]
 
 	// Devuelve un error si el cliente no existe.
 	if !existe {
@@ -201,13 +204,13 @@ func ConsultarCliente(cedula string) (*Cliente, error) {
 }
 
 // ListarClientes devuelve todos los clientes registrados.
-func ListarClientes() []*Cliente {
+func (g *GestorClientes) ListarClientes() []*Cliente {
 
 	// Crea un slice para almacenar los resultados.
-	lista := make([]*Cliente, 0, len(registroClientes))
+	lista := make([]*Cliente, 0, len(g.registroClientes))
 
 	// Recorre los clientes almacenados en el map.
-	for _, cliente := range registroClientes {
+	for _, cliente := range g.registroClientes {
 
 		// Agrega cada cliente al slice.
 		lista = append(lista, cliente)
@@ -222,10 +225,10 @@ func ListarClientes() []*Cliente {
 }
 
 // ActualizarCliente modifica el nombre y teléfono.
-func ActualizarCliente(cedula, nombre, telefono string) error {
+func (g *GestorClientes) ActualizarCliente(cedula, nombre, telefono string) error {
 
 	// Busca el cliente que se desea modificar.
-	cliente, err := ConsultarCliente(cedula)
+	cliente, err := g.ConsultarCliente(cedula)
 
 	if err != nil {
 		return err
@@ -250,25 +253,25 @@ func ActualizarCliente(cedula, nombre, telefono string) error {
 }
 
 // EliminarCliente elimina un cliente del registro.
-func EliminarCliente(cedula string) error {
+func (g *GestorClientes) EliminarCliente(cedula string) error {
 
 	// Comprueba que el cliente exista.
-	cliente, err := ConsultarCliente(cedula)
+	cliente, err := g.ConsultarCliente(cedula)
 
 	if err != nil {
 		return err
 	}
 
 	// Protege el historial comercial antes de eliminar el cliente.
-	if validadorEliminacion == nil {
+	if g.validadorEliminacion == nil {
 		return errors.New("no se ha configurado la validacion de pedidos")
 	}
-	if validadorEliminacion(cliente.Cedula()) {
+	if g.validadorEliminacion(cliente.Cedula()) {
 		return errors.New("no se puede eliminar un cliente con pedidos asociados")
 	}
 
 	// Elimina el registro utilizando su clave.
-	delete(registroClientes, cliente.Cedula())
+	delete(g.registroClientes, cliente.Cedula())
 
 	return nil
 }
@@ -278,7 +281,7 @@ func EliminarCliente(cedula string) error {
 // ==================================================
 
 // GestionarClientes presenta las opciones del módulo.
-func GestionarClientes() {
+func (g *GestorClientes) GestionarClientes() {
 
 	// El lector permite ingresar nombres completos.
 	lector := bufio.NewScanner(os.Stdin)
@@ -321,7 +324,7 @@ func GestionarClientes() {
 			cedula := leer("Ingrese la cedula: ")
 			telefono := leer("Ingrese el telefono: ")
 
-			err := RegistrarCliente(nombre, cedula, telefono)
+			err := g.RegistrarCliente(nombre, cedula, telefono)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -333,7 +336,7 @@ func GestionarClientes() {
 
 			cedula := leer("Ingrese la cedula: ")
 
-			cliente, err := ConsultarCliente(cedula)
+			cliente, err := g.ConsultarCliente(cedula)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -343,7 +346,7 @@ func GestionarClientes() {
 
 		case "3":
 
-			lista := ListarClientes()
+			lista := g.ListarClientes()
 
 			if len(lista) == 0 {
 				fmt.Println("No existen clientes registrados.")
@@ -362,7 +365,7 @@ func GestionarClientes() {
 			nombre := leer("Ingrese el nuevo nombre: ")
 			telefono := leer("Ingrese el nuevo telefono: ")
 
-			err := ActualizarCliente(cedula, nombre, telefono)
+			err := g.ActualizarCliente(cedula, nombre, telefono)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -374,7 +377,7 @@ func GestionarClientes() {
 
 			cedula := leer("Ingrese la cedula del cliente: ")
 
-			err := EliminarCliente(cedula)
+			err := g.EliminarCliente(cedula)
 
 			if err != nil {
 				fmt.Println("Error:", err)

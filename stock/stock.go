@@ -44,14 +44,17 @@ type Movimiento struct {
 
 // El map permite localizar rapidamente los lotes
 // mediante su numero de identificacion.
-var registroStock = make(map[int]*LoteStock)
+// GestorStock encapsula los lotes, movimientos y numeracion del inventario.
+type GestorStock struct {
+	registroStock map[int]*LoteStock
+	movimientos   []Movimiento
+	ultimoNumero  int
+}
 
-// El slice permite almacenar un historial dinamico
-// de todos los movimientos del inventario.
-var movimientos []Movimiento
-
-// Contador utilizado para generar codigos consecutivos.
-var ultimoNumero int
+// NewGestorStock crea un inventario independiente y vacio.
+func NewGestorStock() *GestorStock {
+	return &GestorStock{registroStock: make(map[int]*LoteStock)}
+}
 
 // =====================================================
 // 2. CONSTRUCTOR
@@ -268,7 +271,7 @@ func (l LoteStock) MostrarDetalle() {
 //
 // Si el estado es Disponible, la cantidad ingresada
 // debe corresponder a plantas verificadas fisicamente.
-func RegistrarIngreso(
+func (g *GestorStock) RegistrarIngreso(
 	codigo, variedad, tipo, portainjerto string,
 	cantidad int,
 	estado, origen string,
@@ -290,13 +293,13 @@ func RegistrarIngreso(
 
 	// El contador aumenta solamente despues
 	// de validar correctamente los datos.
-	ultimoNumero++
+	g.ultimoNumero++
 
-	lote.numero = ultimoNumero
+	lote.numero = g.ultimoNumero
 
-	registroStock[lote.numero] = lote
+	g.registroStock[lote.numero] = lote
 
-	movimientos = append(movimientos, Movimiento{
+	g.movimientos = append(g.movimientos, Movimiento{
 		lote:     lote.numero,
 		tipo:     "Ingreso",
 		cantidad: cantidad,
@@ -312,9 +315,9 @@ func RegistrarIngreso(
 // =====================================================
 
 // ConsultarLote recupera un lote mediante su numero.
-func ConsultarLote(numero int) (*LoteStock, error) {
+func (g *GestorStock) ConsultarLote(numero int) (*LoteStock, error) {
 
-	lote, existe := registroStock[numero]
+	lote, existe := g.registroStock[numero]
 
 	if !existe {
 		return nil, errors.New("lote de stock no encontrado")
@@ -327,11 +330,11 @@ func ConsultarLote(numero int) (*LoteStock, error) {
 //
 // Se ordenan por numero exclusivamente para facilitar
 // su visualizacion, no para determinar su venta.
-func ListarStock() []*LoteStock {
+func (g *GestorStock) ListarStock() []*LoteStock {
 
 	var lista []*LoteStock
 
-	for _, lote := range registroStock {
+	for _, lote := range g.registroStock {
 		lista = append(lista, lote)
 	}
 
@@ -344,11 +347,11 @@ func ListarStock() []*LoteStock {
 
 // ListarDisponibles devuelve los lotes que contienen
 // plantas listas para comercializarse.
-func ListarDisponibles() []*LoteStock {
+func (g *GestorStock) ListarDisponibles() []*LoteStock {
 
 	var lista []*LoteStock
 
-	for _, lote := range ListarStock() {
+	for _, lote := range g.ListarStock() {
 
 		if lote.estado == "Disponible" &&
 			lote.cantidad > 0 {
@@ -365,13 +368,13 @@ func ListarDisponibles() []*LoteStock {
 //
 // El cliente puede elegir cualquier lote disponible,
 // independientemente de su antiguedad.
-func ListarPorProducto(codigo string) []*LoteStock {
+func (g *GestorStock) ListarPorProducto(codigo string) []*LoteStock {
 
 	codigo = strings.ToUpper(strings.TrimSpace(codigo))
 
 	var lista []*LoteStock
 
-	for _, lote := range ListarDisponibles() {
+	for _, lote := range g.ListarDisponibles() {
 
 		if strings.EqualFold(lote.codigo, codigo) {
 			lista = append(lista, lote)
@@ -386,11 +389,11 @@ func ListarPorProducto(codigo string) []*LoteStock {
 //
 // No incluye plantas en germinacion, crecimiento
 // ni plantas previamente reservadas.
-func CantidadDisponible(codigo string) int {
+func (g *GestorStock) CantidadDisponible(codigo string) int {
 
 	total := 0
 
-	for _, lote := range ListarPorProducto(codigo) {
+	for _, lote := range g.ListarPorProducto(codigo) {
 		total += lote.cantidad
 	}
 
@@ -406,9 +409,9 @@ func CantidadDisponible(codigo string) int {
 //
 // La cantidad estimada se reemplaza por la cantidad
 // real antes de habilitar las plantas para la venta.
-func ConfirmarDisponibilidad(numero, cantidadReal int) error {
+func (g *GestorStock) ConfirmarDisponibilidad(numero, cantidadReal int) error {
 
-	lote, err := ConsultarLote(numero)
+	lote, err := g.ConsultarLote(numero)
 
 	if err != nil {
 		return err
@@ -427,7 +430,7 @@ func ConfirmarDisponibilidad(numero, cantidadReal int) error {
 	lote.cantidad = cantidadReal
 	lote.estado = "Disponible"
 
-	movimientos = append(movimientos, Movimiento{
+	g.movimientos = append(g.movimientos, Movimiento{
 		lote:     numero,
 		tipo:     "Ajuste de produccion",
 		cantidad: diferencia,
@@ -449,7 +452,7 @@ func ConfirmarDisponibilidad(numero, cantidadReal int) error {
 //
 // Las plantas se descuentan de la cantidad disponible
 // para impedir que sean vendidas a otro cliente.
-func ReservarStock(
+func (g *GestorStock) ReservarStock(
 	numeroLote, cantidad int,
 	pedido string,
 ) error {
@@ -464,7 +467,7 @@ func ReservarStock(
 		return errors.New("debe indicar el pedido asociado")
 	}
 
-	lote, err := ConsultarLote(numeroLote)
+	lote, err := g.ConsultarLote(numeroLote)
 
 	if err != nil {
 		return err
@@ -485,7 +488,7 @@ func ReservarStock(
 	// Se descuenta exclusivamente del lote seleccionado.
 	lote.cantidad -= cantidad
 
-	movimientos = append(movimientos, Movimiento{
+	g.movimientos = append(g.movimientos, Movimiento{
 		lote:     numeroLote,
 		tipo:     "Reserva",
 		cantidad: cantidad,
@@ -501,13 +504,13 @@ func ReservarStock(
 //
 // Se descuentan las entregas y liberaciones anteriores
 // para impedir operaciones duplicadas.
-func CantidadReservada(numeroLote int, pedido string) int {
+func (g *GestorStock) CantidadReservada(numeroLote int, pedido string) int {
 
 	pedido = strings.TrimSpace(pedido)
 
 	reservadas := 0
 
-	for _, movimiento := range movimientos {
+	for _, movimiento := range g.movimientos {
 
 		if movimiento.lote != numeroLote ||
 			movimiento.motivo != pedido {
@@ -537,7 +540,7 @@ func CantidadReservada(numeroLote int, pedido string) int {
 //
 // Se utiliza cuando un pedido proveniente del stock
 // es cancelado total o parcialmente.
-func LiberarReserva(
+func (g *GestorStock) LiberarReserva(
 	numeroLote, cantidad int,
 	pedido string,
 ) error {
@@ -552,13 +555,13 @@ func LiberarReserva(
 		return errors.New("debe indicar el pedido asociado")
 	}
 
-	lote, err := ConsultarLote(numeroLote)
+	lote, err := g.ConsultarLote(numeroLote)
 
 	if err != nil {
 		return err
 	}
 
-	reservadas := CantidadReservada(numeroLote, pedido)
+	reservadas := g.CantidadReservada(numeroLote, pedido)
 
 	if cantidad > reservadas {
 
@@ -572,7 +575,7 @@ func LiberarReserva(
 	// disponibles para otros compradores.
 	lote.cantidad += cantidad
 
-	movimientos = append(movimientos, Movimiento{
+	g.movimientos = append(g.movimientos, Movimiento{
 		lote:     numeroLote,
 		tipo:     "Liberacion",
 		cantidad: cantidad,
@@ -592,7 +595,7 @@ func LiberarReserva(
 //
 // Las plantas no se descuentan nuevamente porque
 // ya fueron descontadas al momento de la reserva.
-func ConfirmarEntrega(
+func (g *GestorStock) ConfirmarEntrega(
 	numeroLote, cantidad int,
 	pedido string,
 ) error {
@@ -607,11 +610,11 @@ func ConfirmarEntrega(
 		return errors.New("debe indicar el pedido asociado")
 	}
 
-	if _, err := ConsultarLote(numeroLote); err != nil {
+	if _, err := g.ConsultarLote(numeroLote); err != nil {
 		return err
 	}
 
-	reservadas := CantidadReservada(numeroLote, pedido)
+	reservadas := g.CantidadReservada(numeroLote, pedido)
 
 	if cantidad > reservadas {
 
@@ -621,7 +624,7 @@ func ConfirmarEntrega(
 		)
 	}
 
-	movimientos = append(movimientos, Movimiento{
+	g.movimientos = append(g.movimientos, Movimiento{
 		lote:     numeroLote,
 		tipo:     "Entrega",
 		cantidad: cantidad,
@@ -638,11 +641,11 @@ func ConfirmarEntrega(
 
 // MostrarStock presenta todos los lotes registrados,
 // incluyendo aquellos que se encuentran en produccion.
-func MostrarStock() {
+func (g *GestorStock) MostrarStock() {
 
 	fmt.Println("\n===== INVENTARIO GENERAL =====")
 
-	lista := ListarStock()
+	lista := g.ListarStock()
 
 	if len(lista) == 0 {
 		fmt.Println("No existen lotes registrados.")
@@ -656,11 +659,11 @@ func MostrarStock() {
 
 // MostrarDisponibles presenta exclusivamente las
 // plantas listas para su comercializacion inmediata.
-func MostrarDisponibles() {
+func (g *GestorStock) MostrarDisponibles() {
 
 	fmt.Println("\n===== STOCK DISPONIBLE =====")
 
-	lista := ListarDisponibles()
+	lista := g.ListarDisponibles()
 
 	if len(lista) == 0 {
 		fmt.Println("No existen plantas disponibles.")
@@ -682,11 +685,11 @@ func MostrarDisponibles() {
 
 // MostrarPorProducto presenta los lotes disponibles
 // correspondientes al codigo solicitado.
-func MostrarPorProducto(codigo string) {
+func (g *GestorStock) MostrarPorProducto(codigo string) {
 
 	fmt.Println("\n===== DISPONIBILIDAD POR PRODUCTO =====")
 
-	lista := ListarPorProducto(codigo)
+	lista := g.ListarPorProducto(codigo)
 
 	if len(lista) == 0 {
 		fmt.Println("No existen plantas disponibles de este producto.")
@@ -698,7 +701,7 @@ func MostrarPorProducto(codigo string) {
 	}
 
 	fmt.Println("-----------------------------------")
-	fmt.Println("Total disponible:", CantidadDisponible(codigo))
+	fmt.Println("Total disponible:", g.CantidadDisponible(codigo))
 }
 
 // =====================================================
@@ -707,16 +710,16 @@ func MostrarPorProducto(codigo string) {
 
 // MostrarMovimientos permite consultar la trazabilidad
 // de las operaciones realizadas sobre el inventario.
-func MostrarMovimientos() {
+func (g *GestorStock) MostrarMovimientos() {
 
 	fmt.Println("\n===== HISTORIAL DE STOCK =====")
 
-	if len(movimientos) == 0 {
+	if len(g.movimientos) == 0 {
 		fmt.Println("No existen movimientos registrados.")
 		return
 	}
 
-	for _, movimiento := range movimientos {
+	for _, movimiento := range g.movimientos {
 
 		fmt.Printf(
 			"STK-%04d | %s | %d plantas | %s | %s\n",
@@ -738,7 +741,7 @@ func MostrarMovimientos() {
 //
 // Las reservas, ingresos y liberaciones se ejecutaran
 // desde los modulos de pedidos, produccion y entregas.
-func GestionarStock() {
+func (g *GestorStock) GestionarStock() {
 
 	for {
 
@@ -767,11 +770,11 @@ func GestionarStock() {
 
 		case 1:
 
-			MostrarStock()
+			g.MostrarStock()
 
 		case 2:
 
-			MostrarDisponibles()
+			g.MostrarDisponibles()
 
 		case 3:
 
@@ -784,7 +787,7 @@ func GestionarStock() {
 				return
 			}
 
-			MostrarPorProducto(codigo)
+			g.MostrarPorProducto(codigo)
 
 		case 4:
 
@@ -797,7 +800,7 @@ func GestionarStock() {
 				return
 			}
 
-			lote, err := ConsultarLote(numero)
+			lote, err := g.ConsultarLote(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -816,7 +819,7 @@ func GestionarStock() {
 				return
 			}
 
-			lote, err := ConsultarLote(numero)
+			lote, err := g.ConsultarLote(numero)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -849,7 +852,7 @@ func GestionarStock() {
 				return
 			}
 
-			err := ConfirmarDisponibilidad(numero, cantidad)
+			err := g.ConfirmarDisponibilidad(numero, cantidad)
 
 			if err != nil {
 				fmt.Println("Error:", err)
@@ -859,7 +862,7 @@ func GestionarStock() {
 
 		case 7:
 
-			MostrarMovimientos()
+			g.MostrarMovimientos()
 
 		case 0:
 
