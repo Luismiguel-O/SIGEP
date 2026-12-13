@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"sigep/sistema"
+	"sigep/web"
 )
 
 // =====================================================
@@ -251,6 +253,13 @@ func GenerarReporteGeneral(s *sistema.SistemaSIGEP) {
 // independiente, manteniendo una arquitectura modular.
 func main() {
 	s := sistema.New()
+	if len(os.Args) > 1 && os.Args[1] == "-web" {
+		if err := web.Servir(s); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	for {
 
