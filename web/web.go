@@ -53,9 +53,20 @@ func plan(p *produccion.Produccion) datos {
 	return datos{"pedido": p.NumeroPedido(), "estimadas": p.PlantasEstimadas(), "reales": p.PlantasReales(), "estado": p.Estado(), "resumen": p.Resumen()}
 }
 func responder(w http.ResponseWriter, estado int, v any) {
+	// Establece el formato de respuesta JSON.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+
+	// Envía el código de estado HTTP.
 	w.WriteHeader(estado)
-	_ = json.NewEncoder(w).Encode(v)
+
+	// Crea el codificador JSON.
+	encoder := json.NewEncoder(w)
+
+	// Organiza el JSON con una sangría de cuatro espacios.
+	encoder.SetIndent("", "    ")
+
+	// Envía la respuesta JSON organizada.
+	_ = encoder.Encode(v)
 }
 
 // NewHandler permite usar el mismo servidor en pruebas sin abrir un puerto.
